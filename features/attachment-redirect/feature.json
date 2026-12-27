@@ -1,0 +1,8 @@
+{
+    "name": "Attachment Redirect",
+    "slug": "attachment-redirect",
+    "version": "1.0.0",
+    "description": "Redirects attachment pages to the parent post or homepage with a 301 permanent redirect.",
+    "author": "PressWOW",
+    "feature_class": "PressWOW\\Redirect\\Features\\AttachmentRedirect\\Feature"
+}

@@ -1,0 +1,8 @@
+{
+    "name": "Auto Redirects",
+    "slug": "auto-redirects",
+    "version": "1.0.0",
+    "description": "Automatically creates a 301 redirect when a post or page URL slug changes. Monitors all public post types.",
+    "author": "PressWOW",
+    "feature_class": "PressWOW\\Redirect\\Features\\AutoRedirects\\Feature"
+}

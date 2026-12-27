@@ -1,0 +1,11 @@
+{
+	"fields": [
+		{
+			"label": "Redirect Category",
+			"name": "pwredir_auto_redirect_category",
+			"type": "taxonomy",
+			"description": "Select the category to assign to auto-created redirects. A default \"Auto Redirect\" category is created automatically.",
+			"taxonomy": "pwredir_category"
+		}
+	]
+}

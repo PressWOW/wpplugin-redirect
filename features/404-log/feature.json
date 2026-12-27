@@ -1,0 +1,8 @@
+{
+    "name": "404 Log",
+    "slug": "404-log",
+    "version": "1.0.0",
+    "description": "Logs 404 errors with URL, referrer, and user agent. Includes auto-cleanup and a quick action to create redirects from logged URLs.",
+    "author": "PressWOW",
+    "feature_class": "PressWOW\\Redirect\\Features\\Log404\\Feature"
+}

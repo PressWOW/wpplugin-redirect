@@ -1,0 +1,8 @@
+{
+    "name": "Trailing Segment Redirect",
+    "slug": "trailing-segment-redirect",
+    "version": "1.0.0",
+    "description": "Redirects 404s caused by an extra trailing path segment to the valid parent post URL. For example, /my-article/junk redirects to /my-article/ if it is a published post.",
+    "author": "PressWOW",
+    "feature_class": "PressWOW\\Redirect\\Features\\TrailingSegmentRedirect\\Feature"
+}

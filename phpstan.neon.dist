@@ -1,0 +1,21 @@
+parameters:
+	phpVersion: 80500
+	level: 6
+	treatPhpDocTypesAsCertain: false
+	tmpDir: .phpstan-cache
+	paths:
+		- presswow-redirect.php
+		- uninstall.php
+		- src
+		- features
+	scanFiles:
+		- qa/phpstan-stubs/plugin-constants.stub
+		- vendor/php-stubs/wordpress-stubs/wordpress-stubs.php
+	excludePaths:
+		analyse:
+			- vendor
+			- node_modules (?)
+			- build (?)
+			- bin
+			- .worktrees (?)
+			- .claude/worktrees (?)

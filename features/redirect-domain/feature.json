@@ -1,0 +1,8 @@
+{
+    "name": "Redirect Domain",
+    "slug": "redirect-domain",
+    "version": "1.0.0",
+    "description": "Redirects requests to the domain and protocol configured in Site Address, preserving the path and query string.",
+    "author": "PressWOW",
+    "feature_class": "PressWOW\\Redirect\\Features\\RedirectDomain\\Feature"
+}

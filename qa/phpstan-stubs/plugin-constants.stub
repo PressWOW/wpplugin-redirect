@@ -1,0 +1,9 @@
+<?php
+
+define( 'ABSPATH', __DIR__ . '/../' );
+define( 'MINUTE_IN_SECONDS', 60 );
+define( 'PWREDIR_VERSION', '3.9.0' );
+define( 'PWREDIR_FILE', __FILE__ );
+define( 'PWREDIR_PATH', __DIR__ . '/../' );
+define( 'PWREDIR_URL', 'https://example.com/wp-content/plugins/presswow-redirect/' );
+define( 'PWREDIR_BASENAME', 'presswow-redirect/presswow-redirect.php' );

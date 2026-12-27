@@ -1,0 +1,8 @@
+{
+    "name": "Disable Random Redirect",
+    "slug": "disable-random-redirect",
+    "version": "1.0.0",
+    "description": "Disables WordPress 7.2's built-in /random/ content redirect endpoint and rewrite rules.",
+    "author": "PressWOW",
+    "feature_class": "PressWOW\\Redirect\\Features\\DisableRandomRedirect\\Feature"
+}
