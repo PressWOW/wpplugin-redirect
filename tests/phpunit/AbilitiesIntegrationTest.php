@@ -37,142 +37,114 @@ final class AbilitiesIntegrationTest extends Redirect_Test_Case {
 		parent::tear_down();
 	}
 
-	public function test_category_and_abilities_are_registered_and_feature_gated(): void {
+	public function test_abilities_are_feature_gated_rest_exposed_and_enforce_permissions(): void {
 		wp_get_abilities();
 
-		update_option( 'pwredir_active_features', array(), false );
-		$registrar = $this->create_registrar();
-
-		$this->unregister_redirect_abilities();
-		if ( ! wp_has_ability_category( 'presswow-redirect' ) ) {
-			$this->run_on_action( 'wp_abilities_api_categories_init', array( $registrar, 'register_category' ) );
-		}
+		// No features active -> only list-features registers.
+		$this->register_abilities_for_features( array() );
 		self::assertTrue( wp_has_ability_category( 'presswow-redirect' ) );
-
-		$this->run_on_action( 'wp_abilities_api_init', array( $registrar, 'register_abilities' ) );
-
 		self::assertTrue( wp_has_ability( 'presswow-redirect/list-features' ) );
-		self::assertNotNull( wp_get_ability( 'presswow-redirect/list-features' ) );
 		self::assertFalse( wp_has_ability( 'presswow-redirect/list-redirects' ) );
 		self::assertFalse( wp_has_ability( 'presswow-redirect/test-url' ) );
 		self::assertFalse( wp_has_ability( 'presswow-redirect/list-404-logs' ) );
 
-		update_option( 'pwredir_active_features', array( 'manual-redirects', '404-log' ), false );
-		$enabled_registrar = $this->create_registrar();
+		// Auto-redirects alone enables list-redirects but not test-url.
+		$this->register_abilities_for_features( array( 'auto-redirects' ) );
+		self::assertTrue( wp_has_ability( 'presswow-redirect/list-redirects' ) );
+		self::assertFalse( wp_has_ability( 'presswow-redirect/test-url' ) );
 
-		$this->unregister_redirect_abilities();
-		$this->run_on_action( 'wp_abilities_api_init', array( $enabled_registrar, 'register_abilities' ) );
-
-		$list_features = wp_get_ability( 'presswow-redirect/list-features' );
-		$list_redirects = wp_get_ability( 'presswow-redirect/list-redirects' );
-		$test_url      = wp_get_ability( 'presswow-redirect/test-url' );
-		$list_logs     = wp_get_ability( 'presswow-redirect/list-404-logs' );
-
-		self::assertNotNull( $list_features );
-		self::assertNotNull( $list_redirects );
-		self::assertNotNull( $test_url );
-		self::assertNotNull( $list_logs );
-
-		$meta = $list_features->get_meta();
-		self::assertTrue( (bool) ( $meta['public'] ?? false ) );
-		self::assertTrue( (bool) ( $meta['show_in_rest'] ?? false ) );
-		self::assertTrue( (bool) ( $meta['annotations']['readonly'] ?? false ) );
-	}
-
-	public function test_abilities_enforce_manage_options_and_execute_cleanly(): void {
-		wp_get_abilities();
-
-		update_option( 'pwredir_active_features', array( 'manual-redirects', 'auto-redirects', '404-log' ), false );
+		// Activate all required features and seed fixtures.
+		$this->register_abilities_for_features( array( 'manual-redirects', 'auto-redirects', '404-log' ) );
 
 		$query       = new Redirect_Query();
 		$redirect_id = $query->create_redirect( '/random', '/promo/', 301 );
+		$review_id   = $query->create_redirect( '/needs-review', '/target/', 302 );
 		self::assertIsInt( $redirect_id );
-
-		$review_id = $query->create_redirect( '/needs-review', '/target/', 302 );
 		self::assertIsInt( $review_id );
-		wp_update_post(
-			array(
-				'ID'          => $review_id,
-				'post_status' => Redirect_Query::STATUS_REVIEW,
-			)
-		);
-
+		wp_update_post( array( 'ID' => $review_id, 'post_status' => Redirect_Query::STATUS_REVIEW ) );
 		$this->log_table->log( '/missing-hit', 'https://referrer.example/', 'PressWOW Test Agent' );
 
-		$registrar = $this->create_registrar();
+		$abilities = array(
+			'list-features'  => wp_get_ability( 'presswow-redirect/list-features' ),
+			'list-redirects' => wp_get_ability( 'presswow-redirect/list-redirects' ),
+			'test-url'       => wp_get_ability( 'presswow-redirect/test-url' ),
+			'list-404-logs'  => wp_get_ability( 'presswow-redirect/list-404-logs' ),
+		);
+		foreach ( $abilities as $slug => $ability ) {
+			self::assertNotNull( $ability, $slug );
+			$meta = $ability->get_meta();
+			self::assertTrue( (bool) ( $meta['public'] ?? false ), $slug );
+			self::assertTrue( (bool) ( $meta['show_in_rest'] ?? false ), $slug );
+			self::assertTrue( (bool) ( $meta['annotations']['readonly'] ?? false ), $slug );
+		}
+
+		// Subscriber is denied with permission error across all 4 abilities.
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		foreach (
+			array(
+				array( $abilities['list-features'], array() ),
+				array( $abilities['list-redirects'], array() ),
+				array( $abilities['test-url'], array( 'path' => '/random' ) ),
+				array( $abilities['list-404-logs'], array() ),
+			) as list( $ability, $input )
+		) {
+			$denied = $ability->execute( $input );
+			self::assertWPError( $denied );
+			self::assertSame( 'ability_invalid_permissions', $denied->get_error_code() );
+		}
+
+		// Administrator receives documented output contracts.
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		$features = $abilities['list-features']->execute( array() );
+		self::assertSame( count( ( new Feature_Manager() )->get_all_features() ), $features['total'] ?? null );
+		self::assertIsBool( $features['random_content_redirect_enabled'] ?? null );
+		$slugs = array_column( $features['features'] ?? array(), 'active', 'slug' );
+		self::assertTrue( $slugs['manual-redirects'] ?? false );
+		self::assertFalse( $slugs['redirect-domain'] ?? true );
+
+		$published = $abilities['list-redirects']->execute( array() );
+		self::assertSame( 1, $published['total'] ?? null );
+		self::assertSame( '/random', $published['items'][0]['source'] ?? null );
+
+		$review = $abilities['list-redirects']->execute( array( 'status' => Redirect_Query::STATUS_REVIEW ) );
+		self::assertSame( 1, $review['total'] ?? null );
+		self::assertSame( '/needs-review', $review['items'][0]['source'] ?? null );
+
+		$matched = $abilities['test-url']->execute( array( 'path' => '/random' ) );
+		self::assertTrue( $matched['matched'] ?? false );
+		self::assertFalse( $matched['protected'] ?? true );
+		self::assertTrue( $matched['shadows_random_redirect'] ?? false );
+		self::assertSame( home_url( '/promo/' ), $matched['redirect']['target'] ?? null );
+
+		$protected = $abilities['test-url']->execute( array( 'path' => '/wp-admin/options.php' ) );
+		self::assertFalse( $protected['matched'] ?? true );
+		self::assertTrue( $protected['protected'] ?? false );
+
+		$invalid_path = $abilities['test-url']->execute( array( 'path' => '' ) );
+		self::assertWPError( $invalid_path );
+		self::assertSame( 'ability_invalid_input', $invalid_path->get_error_code() );
+
+		$logs = $abilities['list-404-logs']->execute( array( 'page' => 1, 'per_page' => 10 ) );
+		self::assertSame( 1, $logs['total'] ?? null );
+		self::assertSame( '/missing-hit', $logs['items'][0]['url'] ?? null );
+	}
+
+	/**
+	 * @param array<int, string> $features Active feature slugs.
+	 */
+	private function register_abilities_for_features( array $features ): void {
+		update_option( 'pwredir_active_features', $features, false );
+		$pattern   = new Redirect_Pattern();
+		$query     = new Redirect_Query( $pattern );
+		$monitor   = new Conflict_Monitor( $query, new Htaccess_Manager( $query ), $pattern );
+		$registrar = new Abilities_Registrar( new Feature_Manager(), $query, $pattern, $monitor );
+
 		$this->unregister_redirect_abilities();
 		if ( ! wp_has_ability_category( 'presswow-redirect' ) ) {
 			$this->run_on_action( 'wp_abilities_api_categories_init', array( $registrar, 'register_category' ) );
 		}
 		$this->run_on_action( 'wp_abilities_api_init', array( $registrar, 'register_abilities' ) );
-
-		$list_features  = wp_get_ability( 'presswow-redirect/list-features' );
-		$list_redirects = wp_get_ability( 'presswow-redirect/list-redirects' );
-		$test_url       = wp_get_ability( 'presswow-redirect/test-url' );
-		$list_logs      = wp_get_ability( 'presswow-redirect/list-404-logs' );
-
-		self::assertNotNull( $list_features );
-		self::assertNotNull( $list_redirects );
-		self::assertNotNull( $test_url );
-		self::assertNotNull( $list_logs );
-
-		$subscriber_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
-		$admin_id      = self::factory()->user->create( array( 'role' => 'administrator' ) );
-
-		wp_set_current_user( $subscriber_id );
-		self::assertWPError( $list_features->execute( array() ) );
-		self::assertWPError( $list_redirects->execute( array() ) );
-		self::assertWPError( $test_url->execute( array( 'path' => '/random' ) ) );
-		self::assertWPError( $list_logs->execute( array() ) );
-
-		wp_set_current_user( $admin_id );
-
-		$features_result = $list_features->execute( array() );
-		self::assertIsArray( $features_result );
-		self::assertSame( 7, $features_result['total'] ?? null );
-		self::assertIsBool( $features_result['random_content_redirect_enabled'] ?? null );
-
-		$published_result = $list_redirects->execute( array() );
-		self::assertIsArray( $published_result );
-		self::assertSame( 1, $published_result['total'] ?? null );
-		self::assertSame( '/random', $published_result['items'][0]['source'] ?? null );
-
-		$review_result = $list_redirects->execute( array( 'status' => Redirect_Query::STATUS_REVIEW ) );
-		self::assertIsArray( $review_result );
-		self::assertSame( 1, $review_result['total'] ?? null );
-		self::assertSame( '/needs-review', $review_result['items'][0]['source'] ?? null );
-
-		$match_result = $test_url->execute( array( 'path' => '/random' ) );
-		self::assertIsArray( $match_result );
-		self::assertTrue( $match_result['matched'] ?? false );
-		self::assertFalse( $match_result['protected'] ?? true );
-		self::assertTrue( $match_result['shadows_random_redirect'] ?? false );
-		self::assertSame( home_url( '/promo/' ), $match_result['redirect']['target'] ?? null );
-
-		$protected_result = $test_url->execute( array( 'path' => '/wp-admin/options.php' ) );
-		self::assertIsArray( $protected_result );
-		self::assertFalse( $protected_result['matched'] ?? true );
-		self::assertTrue( $protected_result['protected'] ?? false );
-		self::assertFalse( $protected_result['shadows_random_redirect'] ?? true );
-
-		$logs_result = $list_logs->execute( array( 'page' => 1, 'per_page' => 10 ) );
-		self::assertIsArray( $logs_result );
-		self::assertSame( 1, $logs_result['total'] ?? null );
-		self::assertSame( '/missing-hit', $logs_result['items'][0]['url'] ?? null );
-	}
-
-	private function create_registrar(): Abilities_Registrar {
-		$pattern          = new Redirect_Pattern();
-		$redirect_query   = new Redirect_Query( $pattern );
-		$htaccess_manager = new Htaccess_Manager( $redirect_query );
-		$conflict_monitor = new Conflict_Monitor( $redirect_query, $htaccess_manager, $pattern );
-
-		return new Abilities_Registrar(
-			new Feature_Manager(),
-			$redirect_query,
-			$pattern,
-			$conflict_monitor
-		);
 	}
 
 	private function run_on_action( string $hook, callable $callback ): void {
@@ -192,16 +164,10 @@ final class AbilitiesIntegrationTest extends Redirect_Test_Case {
 	}
 
 	private function unregister_redirect_abilities(): void {
-		foreach (
-			array(
-				'presswow-redirect/list-features',
-				'presswow-redirect/list-redirects',
-				'presswow-redirect/test-url',
-				'presswow-redirect/list-404-logs',
-			) as $ability_name
-		) {
-			if ( wp_has_ability( $ability_name ) ) {
-				wp_unregister_ability( $ability_name );
+		foreach ( array( 'list-features', 'list-redirects', 'test-url', 'list-404-logs' ) as $name ) {
+			$ability = 'presswow-redirect/' . $name;
+			if ( wp_has_ability( $ability ) ) {
+				wp_unregister_ability( $ability );
 			}
 		}
 	}

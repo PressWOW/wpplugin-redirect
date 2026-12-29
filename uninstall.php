@@ -9,28 +9,21 @@
 
 declare( strict_types=1 );
 
-// Exit if not called by WordPress.
 if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
 if ( ! function_exists( 'pwredir_uninstall_site' ) ) {
-	/**
-	 * Delete all plugin database data, options, transients, and scheduled hooks for the current site.
-	 *
-	 * @return void
-	 */
 	function pwredir_uninstall_site(): void {
 		global $wpdb;
 
 		$table = $wpdb->prefix . 'pwredir_404_log';
-
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Plugin uninstall cleanup.
 		$wpdb->query( "DROP TABLE IF EXISTS {$table}" );
 
-		// Delete all redirect CPT posts across all post statuses (including trash, draft, auto-draft) and their meta in bounded batches.
 		do {
-			$redirect_post_ids = $wpdb->get_col(
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bounded uninstall batch query.
+			$post_ids = $wpdb->get_col(
 				$wpdb->prepare(
 					"SELECT ID FROM {$wpdb->posts} WHERE post_type = %s ORDER BY ID ASC LIMIT %d",
 					'pwredir_redirect',
@@ -38,20 +31,17 @@ if ( ! function_exists( 'pwredir_uninstall_site' ) ) {
 				)
 			);
 
-			$batch_count      = is_array( $redirect_post_ids ) ? count( $redirect_post_ids ) : 0;
-			$deleted_in_batch = 0;
+			$batch_count = is_array( $post_ids ) ? count( $post_ids ) : 0;
+			$deleted     = 0;
 
-			if ( is_array( $redirect_post_ids ) ) {
-				foreach ( $redirect_post_ids as $redirect_post_id ) {
-					$deleted = wp_delete_post( (int) $redirect_post_id, true );
-					if ( null !== $deleted && false !== $deleted ) {
-						++$deleted_in_batch;
-					}
+			foreach ( is_array( $post_ids ) ? $post_ids : array() as $post_id ) {
+				$result = wp_delete_post( (int) $post_id, true );
+				if ( null !== $result && false !== $result ) {
+					++$deleted;
 				}
 			}
-		} while ( 100 === $batch_count && $deleted_in_batch > 0 );
+		} while ( 100 === $batch_count && $deleted > 0 );
 
-		// Register the taxonomy minimally so terms can be enumerated and deleted cleanly during uninstall.
 		if ( ! taxonomy_exists( 'pwredir_category' ) ) {
 			register_taxonomy( 'pwredir_category', 'pwredir_redirect' );
 		}
@@ -64,56 +54,33 @@ if ( ! function_exists( 'pwredir_uninstall_site' ) ) {
 			)
 		);
 
-		if ( is_array( $term_ids ) ) {
-			foreach ( $term_ids as $term_id ) {
-				if ( is_numeric( $term_id ) ) {
-					wp_delete_term( (int) $term_id, 'pwredir_category' );
-				}
+		foreach ( is_array( $term_ids ) ? $term_ids : array() as $term_id ) {
+			if ( is_numeric( $term_id ) ) {
+				wp_delete_term( (int) $term_id, 'pwredir_category' );
 			}
 		}
 
-		// Delete options and transients.
 		delete_option( 'pwredir_active_features' );
-		delete_option( 'pwredir_active_features_autoload_version' );
-		delete_option( 'pwredir_feature_settings_migrated_version' );
 		delete_option( 'pwredir_404_log_db_version' );
-		delete_option( 'pwredir_target_rules_version' );
 		delete_transient( 'pwredir_redirect_index' );
 
-		$feature_settings_options = $wpdb->get_col(
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Uninstall option/transient sweep.
+		$dynamic_options = $wpdb->get_col(
 			$wpdb->prepare(
-				"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
-				$wpdb->esc_like( 'pwredir_feature_' ) . '%\_settings'
-			)
-		);
-
-		if ( is_array( $feature_settings_options ) ) {
-			foreach ( $feature_settings_options as $option_name ) {
-				if ( is_string( $option_name ) ) {
-					delete_option( $option_name );
-				}
-			}
-		}
-
-		$transient_options = $wpdb->get_col(
-			$wpdb->prepare(
-				"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
+				"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
+				$wpdb->esc_like( 'pwredir_feature_' ) . '%\_settings',
 				$wpdb->esc_like( '_transient_pwredir_' ) . '%',
 				$wpdb->esc_like( '_transient_timeout_pwredir_' ) . '%'
 			)
 		);
 
-		if ( is_array( $transient_options ) ) {
-			foreach ( $transient_options as $option_name ) {
-				if ( is_string( $option_name ) ) {
-					delete_option( $option_name );
-				}
+		foreach ( is_array( $dynamic_options ) ? $dynamic_options : array() as $option_name ) {
+			if ( is_string( $option_name ) ) {
+				delete_option( $option_name );
 			}
 		}
 
-		// Clear scheduled cron events.
 		wp_clear_scheduled_hook( 'pwredir_404_cleanup' );
-
 		flush_rewrite_rules();
 	}
 }
@@ -138,6 +105,7 @@ if ( is_multisite() ) {
 			if ( ! is_numeric( $pwredir_site_id ) ) {
 				continue;
 			}
+
 			switch_to_blog( (int) $pwredir_site_id );
 			try {
 				pwredir_uninstall_site();
@@ -153,13 +121,13 @@ if ( is_multisite() ) {
 	pwredir_uninstall_site();
 }
 
-// Clear managed .htaccess redirect markers when present.
 if ( ! function_exists( 'get_home_path' ) ) {
 	require_once ABSPATH . 'wp-admin/includes/file.php';
 }
 if ( ! function_exists( 'insert_with_markers' ) ) {
 	require_once ABSPATH . 'wp-admin/includes/misc.php';
 }
+
 $pwredir_htaccess_path = get_home_path() . '.htaccess';
 if ( file_exists( $pwredir_htaccess_path ) ) {
 	// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Inspecting local .htaccess before modifying markers.

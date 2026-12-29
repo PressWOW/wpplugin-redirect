@@ -2,8 +2,6 @@
 /**
  * Htaccess manager service.
  *
- * Manages .htaccess redirect rules using insert_with_markers().
- *
  * @package PressWOW\Redirect\Services
  */
 
@@ -16,28 +14,14 @@ namespace PressWOW\Redirect\Services;
  */
 class Htaccess_Manager {
 
-	/**
-	 * Redirect source pattern service.
-	 */
-	private Redirect_Pattern $redirect_pattern;
-
-	/**
-	 * Marker string used by insert_with_markers().
-	 */
-	private const MARKER = 'PressWOW Redirects';
-
-	/**
-	 * WordPress core marker string.
-	 */
+	private const MARKER           = 'PressWOW Redirects';
 	private const WORDPRESS_MARKER = 'WordPress';
 
-	/**
-	 * Constructor.
-	 *
-	 * @param Redirect_Query        $redirect_query   Redirect query service.
-	 * @param Redirect_Pattern|null $redirect_pattern Redirect source pattern service.
-	 * @param string|null           $htaccess_path    Optional path override to .htaccess.
-	 */
+	private static int $batch_depth  = 0;
+	private static bool $batch_dirty = false;
+
+	private Redirect_Pattern $redirect_pattern;
+
 	public function __construct(
 		private Redirect_Query $redirect_query,
 		?Redirect_Pattern $redirect_pattern = null,
@@ -47,44 +31,52 @@ class Htaccess_Manager {
 	}
 
 	/**
-	 * Sync .htaccess rules from current CPT data.
-	 *
-	 * Regenerates all redirect rules and writes them to .htaccess.
-	 *
-	 * @return bool True if rules were written successfully.
+	 * Defer intermediate `.htaccess` syncs during multi-post updates and optionally sync once at the end.
 	 */
-	public function sync(): bool {
-		$rules = $this->generate_rules();
-		return self::write_rules( $rules, $this->htaccess_path );
+	public function batch( callable $callback, bool $sync_after = true ): void {
+		$completed   = false;
+		$should_sync = false;
+
+		++self::$batch_depth;
+		try {
+			$callback();
+			$completed = true;
+		} finally {
+			--self::$batch_depth;
+			if ( 0 === self::$batch_depth ) {
+				$should_sync       = $completed && ( $sync_after || self::$batch_dirty );
+				self::$batch_dirty = false;
+			} elseif ( $completed && $sync_after ) {
+				self::$batch_dirty = true;
+			}
+		}
+
+		if ( $should_sync ) {
+			$this->sync();
+		}
 	}
 
-	/**
-	 * Static helper to clear rules during deactivation.
-	 *
-	 * Can be called without an instance via Htaccess_Manager::clear_rules().
-	 *
-	 * @param string|null $htaccess_path Optional path override to .htaccess.
-	 * @return void
-	 */
+	public function sync(): bool {
+		if ( self::$batch_depth > 0 ) {
+			self::$batch_dirty = true;
+			return true;
+		}
+
+		return self::write_rules( $this->generate_rules(), $this->htaccess_path );
+	}
+
 	public static function clear_rules( ?string $htaccess_path = null ): void {
 		self::write_rules( array(), $htaccess_path );
 	}
 
 	/**
-	 * Generate Apache RewriteRule directives from CPT data.
+	 * Generate Apache RewriteRule directives from published redirects.
 	 *
-	 * Produces directives wrapped in an IfModule block:
-	 *   <IfModule mod_rewrite.c>
-	 *   RewriteEngine On
-	 *   RewriteRule ^old-path/?$ /new-path [R=301,L,NC,QSA,NE]
-	 *   </IfModule>
-	 *
-	 * @return array<int, string> Array of lines for insert_with_markers().
+	 * @return array<int, string>
 	 */
-	private function generate_rules(): array {
+	public function generate_rules(): array {
 		$redirects = $this->redirect_query->get_all_redirects();
-
-		if ( empty( $redirects ) ) {
+		if ( array() === $redirects ) {
 			return array();
 		}
 
@@ -92,35 +84,19 @@ class Htaccess_Manager {
 		$rule_lines      = array();
 
 		foreach ( $redirects as $redirect ) {
-			$source = $redirect['source'];
-			$target = $redirect['target'];
-			$code   = $redirect['code'];
+			$source_pattern = $this->redirect_pattern->to_apache_pattern( $redirect['source'] );
+			$target_url     = trim( $redirect['target'] );
 
-			$source_pattern = $this->redirect_pattern->to_apache_pattern( $source );
-
-			if ( '' === $source_pattern ) {
+			if ( '' === $source_pattern || '' === $target_url ) {
 				continue;
 			}
 
-			$target_url = trim( $target );
+			$target_url = $this->escape_target( $redirect_target->normalize( Redirect_Query::normalize_path( $target_url ) ) );
 			if ( '' === $target_url ) {
 				continue;
 			}
 
-			// Ensure target starts with a slash for relative paths.
-			if ( 1 !== preg_match( '#^https?://#i', $target_url ) && ! str_starts_with( $target_url, '/' ) ) {
-				$target_url = '/' . $target_url;
-			}
-
-			$target_url = $this->escape_target( $redirect_target->normalize( $target_url ) );
-			if ( '' === $target_url ) {
-				continue;
-			}
-
-			// mod_rewrite appends QSA arguments after a "#fragment" in the substitution, which moves the
-			// visitor's query string into the fragment, so Apache cannot serve such a target. The PHP redirect
-			// handler can. Stop at this rule: a lower-priority Apache rule that is also generated could match the
-			// same request first and break the exact-before-wildcard order, so it is left to PHP as well.
+			// mod_rewrite appends QSA after `#fragment`; stop here so PHP serves this and lower-priority rules in order.
 			if ( str_contains( $target_url, '#' ) ) {
 				break;
 			}
@@ -129,7 +105,7 @@ class Htaccess_Manager {
 				'RewriteRule %s %s [R=%d,L,NC,QSA,NE]',
 				$source_pattern,
 				$target_url,
-				$code
+				$redirect['code']
 			);
 		}
 
@@ -150,16 +126,6 @@ class Htaccess_Manager {
 		);
 	}
 
-	/**
-	 * Escape a fixed redirect target for Apache configuration syntax.
-	 *
-	 * Backslashes, quotes, whitespace, and control characters are percent-encoded
-	 * before literal dollar signs are backslash-escaped so mod_rewrite cannot
-	 * interpret `$1` as a backreference while [NE] preserves escaped sequences.
-	 *
-	 * @param string $target Redirect target.
-	 * @return string Configuration-safe fixed target.
-	 */
 	private function escape_target( string $target ): string {
 		$escaped = (string) preg_replace_callback(
 			'/[\x00-\x20\x22\x5C\x7F]/',
@@ -171,16 +137,13 @@ class Htaccess_Manager {
 	}
 
 	/**
-	 * Write rules to .htaccess using insert_with_markers(), ensuring rules sit above # BEGIN WordPress.
+	 * Single-pass locked `.htaccess` update keeping `# BEGIN PressWOW Redirects` above `# BEGIN WordPress`.
 	 *
-	 * @param array<int, string> $rules         Array of Apache directive lines.
-	 * @param string|null        $htaccess_path Optional path override to .htaccess.
-	 * @return bool True on success.
+	 * @param array<int, string> $rules
 	 */
 	private static function write_rules( array $rules, ?string $htaccess_path = null ): bool {
-		$htaccess_path = $htaccess_path ?? self::get_htaccess_path();
+		$htaccess_path ??= self::get_htaccess_path();
 
-		// Don't create .htaccess on non-Apache environments when there's nothing to write.
 		if ( ! file_exists( $htaccess_path ) ) {
 			if ( array() === $rules ) {
 				return true;
@@ -201,124 +164,110 @@ class Htaccess_Manager {
 			return false;
 		}
 
-		if ( ! function_exists( 'insert_with_markers' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/misc.php';
-		}
-
-		if ( array() === $rules ) {
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local .htaccess inspection before modifying markers.
-			$contents = file_get_contents( $htaccess_path );
-			if ( ! is_string( $contents ) ) {
-				return false;
-			}
-
-			if ( ! str_contains( $contents, '# BEGIN ' . self::MARKER ) ) {
-				return true;
-			}
-
-			return insert_with_markers( $htaccess_path, self::MARKER, array() );
-		}
-
-		self::reposition_marker_before_wordpress( $htaccess_path );
-
-		return insert_with_markers( $htaccess_path, self::MARKER, $rules );
-	}
-
-	/**
-	 * Ensure the `# BEGIN PressWOW Redirects` marker sits above `# BEGIN WordPress`.
-	 *
-	 * WordPress's `insert_with_markers()` appends new markers to EOF when absent,
-	 * which would evaluate redirect rules after WordPress's catch-all front-controller.
-	 * Placing an empty marker pair right above `# BEGIN WordPress` lets core update
-	 * the block cleanly in place on every subsequent sync.
-	 *
-	 * @param string $htaccess_path Absolute path to `.htaccess`.
-	 * @return void
-	 */
-	private static function reposition_marker_before_wordpress( string $htaccess_path ): void {
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Mirrors core insert_with_markers() locked file rewrite.
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Locked in-place .htaccess rewrite mirroring core insert_with_markers().
 		$fp = fopen( $htaccess_path, 'r+' );
 		if ( false === $fp ) {
-			return;
+			return false;
 		}
 
 		if ( ! flock( $fp, LOCK_EX ) ) {
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Mirrors core insert_with_markers().
 			fclose( $fp );
-			return;
+			return false;
 		}
 
-		$lines = array();
-		while ( ! feof( $fp ) ) {
-			$line = fgets( $fp );
-			if ( false !== $line ) {
-				$lines[] = rtrim( $line, "\r\n" );
+		try {
+			$contents = stream_get_contents( $fp );
+			if ( ! is_string( $contents ) ) {
+				return false;
 			}
-		}
 
-		$wp_marker    = '# BEGIN ' . self::WORDPRESS_MARKER;
-		$start_marker = '# BEGIN ' . self::MARKER;
-		$end_marker   = '# END ' . self::MARKER;
+			$start_marker = '# BEGIN ' . self::MARKER;
+			$end_marker   = '# END ' . self::MARKER;
+			$wp_marker    = '# BEGIN ' . self::WORDPRESS_MARKER;
 
-		$wp_start     = null;
-		$marker_start = null;
-		$marker_end   = null;
-
-		foreach ( $lines as $index => $line ) {
-			if ( null === $wp_start && str_contains( $line, $wp_marker ) ) {
-				$wp_start = $index;
+			if ( array() === $rules && ! str_contains( $contents, $start_marker ) ) {
+				return true;
 			}
-			if ( null === $marker_start && str_contains( $line, $start_marker ) ) {
-				$marker_start = $index;
-				continue;
-			}
-			if ( null !== $marker_start && null === $marker_end && str_contains( $line, $end_marker ) ) {
-				$marker_end = $index;
-			}
-		}
 
-		$needs_move = null !== $wp_start && ( null === $marker_start || ( $marker_start > $wp_start && null !== $marker_end ) );
+			$lines = '' === $contents ? array() : preg_split( '/\r\n|\r|\n/', $contents );
+			if ( ! is_array( $lines ) ) {
+				return false;
+			}
+			if ( '' === end( $lines ) ) {
+				array_pop( $lines );
+			}
 
-		if ( ! $needs_move ) {
+			$wp_start     = null;
+			$marker_start = null;
+			$marker_end   = null;
+
+			foreach ( $lines as $index => $line ) {
+				if ( null === $wp_start && str_contains( $line, $wp_marker ) ) {
+					$wp_start = $index;
+				}
+				if ( null === $marker_start && str_contains( $line, $start_marker ) ) {
+					$marker_start = $index;
+					continue;
+				}
+				if ( null !== $marker_start && null === $marker_end && str_contains( $line, $end_marker ) ) {
+					$marker_end = $index;
+				}
+			}
+
+			if ( null !== $marker_start && null === $marker_end ) {
+				return false;
+			}
+
+			$block = array_merge( array( $start_marker ), $rules, array( $end_marker ) );
+
+			if ( null !== $marker_start && null !== $marker_end && ( null === $wp_start || $marker_start < $wp_start ) ) {
+				array_splice( $lines, $marker_start, $marker_end - $marker_start + 1, $block );
+			} else {
+				if ( null !== $marker_start && null !== $marker_end ) {
+					$cut_start = ( $marker_start > 0 && '' === $lines[ $marker_start - 1 ] && ( null === $wp_start || ( $marker_start - 1 ) > $wp_start ) )
+					? $marker_start - 1
+					: $marker_start;
+					array_splice( $lines, $cut_start, $marker_end - $cut_start + 1 );
+
+					while ( array() !== $lines && '' === end( $lines ) ) {
+						array_pop( $lines );
+					}
+				}
+
+				if ( null !== $wp_start ) {
+					array_splice( $lines, $wp_start, 0, array_merge( $block, array( '' ) ) );
+				} else {
+					if ( array() !== $lines && '' !== end( $lines ) ) {
+						$lines[] = '';
+					}
+					$lines = array_merge( $lines, $block );
+				}
+			}
+
+			$new_contents = implode( "\n", $lines ) . "\n";
+			if ( $new_contents === $contents ) {
+				return true;
+			}
+
+			rewind( $fp );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Mirrors core insert_with_markers().
+			$bytes = fwrite( $fp, $new_contents );
+			if ( false === $bytes ) {
+				return false;
+			}
+
+			ftruncate( $fp, strlen( $new_contents ) );
+			fflush( $fp );
+
+			return true;
+		} finally {
 			flock( $fp, LOCK_UN );
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Mirrors core insert_with_markers().
 			fclose( $fp );
-			return;
 		}
-
-		if ( null !== $marker_start && null !== $marker_end ) {
-			if ( $marker_start > 0 && '' === $lines[ $marker_start - 1 ] && ( $marker_start - 1 ) > $wp_start ) {
-				array_splice( $lines, $marker_start - 1, $marker_end - $marker_start + 2 );
-			} else {
-				array_splice( $lines, $marker_start, $marker_end - $marker_start + 1 );
-			}
-
-			while ( array() !== $lines && '' === end( $lines ) ) {
-				array_pop( $lines );
-			}
-		}
-
-		array_splice( $lines, $wp_start, 0, array( $start_marker, $end_marker, '' ) );
-
-		$new_contents = implode( "\n", $lines ) . "\n";
-		fseek( $fp, 0 );
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Mirrors core insert_with_markers().
-		$bytes = fwrite( $fp, $new_contents );
-		if ( false !== $bytes ) {
-			ftruncate( $fp, ftell( $fp ) );
-		}
-
-		fflush( $fp );
-		flock( $fp, LOCK_UN );
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Mirrors core insert_with_markers().
-		fclose( $fp );
 	}
 
-	/**
-	 * Get the path to the .htaccess file.
-	 *
-	 * @return string Absolute path to .htaccess.
-	 */
 	private static function get_htaccess_path(): string {
 		if ( ! function_exists( 'get_home_path' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/file.php';

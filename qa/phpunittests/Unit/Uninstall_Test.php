@@ -1,6 +1,6 @@
 <?php
 /**
- * Behavioral unit probe for Multisite uninstall cleanup.
+ * Behavioral unit probe for Multisite uninstall pagination and .htaccess cleanup.
  *
  * @package PressWOW\Redirect\Tests
  */
@@ -12,184 +12,105 @@ namespace PressWOW\Tests\Unit;
 use PHPUnit\Framework\TestCase;
 
 final class Uninstall_Test extends TestCase {
-	private string $plugin_dir;
 
-	protected function setUp(): void {
-		$this->plugin_dir = dirname( __DIR__, 3 );
-	}
-
-	public function test_uninstall_cleans_all_multisite_blogs_with_pagination_and_clears_htaccess(): void {
-		$fixture = sys_get_temp_dir() . '/pwredir-uninstall-' . bin2hex( random_bytes( 6 ) );
+	public function test_uninstall_paginates_multisite_blogs_cleans_each_site_and_clears_htaccess(): void {
+		$fixture   = sys_get_temp_dir() . '/pwredir-uninstall-' . bin2hex( random_bytes( 6 ) );
+		$uninstall = dirname( __DIR__, 3 ) . '/uninstall.php';
 		self::assertTrue( mkdir( $fixture, 0775, true ) );
 
-		$htaccess_path = $fixture . '/.htaccess';
-		$uninstall     = $this->plugin_dir . '/uninstall.php';
-		$probe_script  = <<<'PHP'
+		$probe_script = <<<'PHP'
 <?php
 declare( strict_types=1 );
-
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_UNINSTALL_PLUGIN', 'presswow-redirect/presswow-redirect.php' );
 
-$GLOBALS['pwredir_test'] = array(
-	'home_dir'        => __DIR__ . '/',
-	'all_sites'       => range( 1, 102 ),
-	'current_blog'    => 1,
-	'switched_blogs'  => array(),
-	'restored_count'  => 0,
-	'dropped_tables'  => array(),
-	'deleted_posts'   => array(),
-	'deleted_terms'   => array(),
-	'deleted_options' => array(),
-	'deleted_trans'   => array(),
-	'cleared_hooks'   => array(),
-	'flushed_sites'   => array(),
-	'marker_writes'   => array(),
+$GLOBALS['s'] = array(
+	'all_sites' => range( 1, 102 ), 'blog' => 1, 'switched' => array(), 'restored' => 0,
+	'tables' => array(), 'posts' => array(), 'terms' => array(), 'options' => array(),
+	'trans' => array(), 'hooks' => array(), 'flushed' => array(), 'markers' => array(),
 );
 
 final class Fake_Wpdb {
 	public string $prefix = 'wp_1_';
 	public string $posts = 'wp_1_posts';
 	public string $options = 'wp_1_options';
-
-	public function prepare( string $query, mixed ...$args ): string {
-		return vsprintf( str_replace( '%s', "'%s'", $query ), $args );
-	}
-
-	public function esc_like( string $text ): string {
-		return addcslashes( $text, '_%\\' );
-	}
-
+	public function prepare( string $q, mixed ...$a ): string { return vsprintf( str_replace( '%s', "'%s'", $q ), $a ); }
+	public function esc_like( string $t ): string { return addcslashes( $t, '_%\\' ); }
 	public function query( string $sql ): int {
 		if ( str_starts_with( $sql, 'DROP TABLE IF EXISTS ' ) ) {
-			$GLOBALS['pwredir_test']['dropped_tables'][] = substr( $sql, strlen( 'DROP TABLE IF EXISTS ' ) );
+			$GLOBALS['s']['tables'][] = substr( $sql, 21 );
 		}
 		return 1;
 	}
-
-	/**
-	 * @return array<int, string|int>
-	 */
 	public function get_col( string $sql ): array {
-		$blog = $GLOBALS['pwredir_test']['current_blog'];
-		if ( str_contains( $sql, $this->posts ) ) {
-			if ( 1 === $blog && empty( $GLOBALS['pwredir_test']['posts_fetched_1'] ) ) {
-				$GLOBALS['pwredir_test']['posts_fetched_1'] = true;
-				return array( 101, 102 );
-			}
-			if ( 102 === $blog && empty( $GLOBALS['pwredir_test']['posts_fetched_102'] ) ) {
-				$GLOBALS['pwredir_test']['posts_fetched_102'] = true;
-				return array( 201 );
-			}
-			return array();
+		$blog = $GLOBALS['s']['blog'];
+		if ( str_contains( $sql, $this->posts ) && empty( $GLOBALS['s']['fetched'][ $blog ] ) ) {
+			$GLOBALS['s']['fetched'][ $blog ] = true;
+			return in_array( $blog, array( 1, 102 ), true ) ? array( $blog * 10 ) : array();
 		}
-		if ( str_contains( $sql, 'pwredir\\_feature\\_' ) ) {
-			return array( 'pwredir_feature_404_log_settings' );
-		}
-		if ( str_contains( $sql, '_transient_' ) ) {
-			return array( '_transient_pwredir_sample', '_transient_timeout_pwredir_sample' );
+		if ( str_contains( $sql, $this->options ) ) {
+			return array( 'pwredir_feature_404_log_settings', '_transient_pwredir_sample' );
 		}
 		return array();
 	}
 }
 
 $wpdb = new Fake_Wpdb();
-
 function is_multisite(): bool { return true; }
-function get_sites( array $args ): array {
-	$offset = (int) ( $args['offset'] ?? 0 );
-	$number = (int) ( $args['number'] ?? 100 );
-	return array_slice( $GLOBALS['pwredir_test']['all_sites'], $offset, $number );
-}
-function switch_to_blog( int $blog_id ): void {
+function get_sites( array $a ): array { return array_slice( $GLOBALS['s']['all_sites'], (int) ( $a['offset'] ?? 0 ), (int) ( $a['number'] ?? 100 ) ); }
+function switch_to_blog( int $id ): void {
 	global $wpdb;
-	$GLOBALS['pwredir_test']['current_blog']     = $blog_id;
-	$GLOBALS['pwredir_test']['switched_blogs'][] = $blog_id;
-	$wpdb->prefix                                = 'wp_' . $blog_id . '_';
-	$wpdb->posts                                 = $wpdb->prefix . 'posts';
-	$wpdb->options                               = $wpdb->prefix . 'options';
+	$GLOBALS['s']['blog'] = $id;
+	$GLOBALS['s']['switched'][] = $id;
+	$wpdb->prefix = "wp_{$id}_";
+	$wpdb->posts = "{$wpdb->prefix}posts";
+	$wpdb->options = "{$wpdb->prefix}options";
 }
-function restore_current_blog(): void {
-	global $wpdb;
-	++$GLOBALS['pwredir_test']['restored_count'];
-	$GLOBALS['pwredir_test']['current_blog'] = 1;
-	$wpdb->prefix                            = 'wp_1_';
-	$wpdb->posts                             = 'wp_1_posts';
-	$wpdb->options                           = 'wp_1_options';
-}
-function wp_delete_post( int $post_id, bool $force = false ): object {
-	$GLOBALS['pwredir_test']['deleted_posts'][] = array( $GLOBALS['pwredir_test']['current_blog'], $post_id, $force );
-	return (object) array( 'ID' => $post_id );
-}
-function taxonomy_exists( string $taxonomy ): bool { return false; }
-function register_taxonomy( string $taxonomy, string $object_type ): void {}
-function get_terms( array $args ): array {
-	return 1 === $GLOBALS['pwredir_test']['current_blog'] ? array( 55 ) : array();
-}
-function wp_delete_term( int $term_id, string $taxonomy ): bool {
-	$GLOBALS['pwredir_test']['deleted_terms'][] = array( $GLOBALS['pwredir_test']['current_blog'], $term_id, $taxonomy );
-	return true;
-}
-function delete_option( string $option ): bool {
-	$GLOBALS['pwredir_test']['deleted_options'][ $GLOBALS['pwredir_test']['current_blog'] ][] = $option;
-	return true;
-}
-function delete_transient( string $transient ): bool {
-	$GLOBALS['pwredir_test']['deleted_trans'][] = array( $GLOBALS['pwredir_test']['current_blog'], $transient );
-	return true;
-}
-function wp_clear_scheduled_hook( string $hook ): int {
-	$GLOBALS['pwredir_test']['cleared_hooks'][] = array( $GLOBALS['pwredir_test']['current_blog'], $hook );
-	return 1;
-}
-function flush_rewrite_rules(): void {
-	$GLOBALS['pwredir_test']['flushed_sites'][] = $GLOBALS['pwredir_test']['current_blog'];
-}
-function get_home_path(): string {
-	return $GLOBALS['pwredir_test']['home_dir'];
-}
-function insert_with_markers( string $filename, string $marker, array $insertion ): bool {
-	$GLOBALS['pwredir_test']['marker_writes'][] = array( $filename, $marker, $insertion );
-	return true;
-}
+function restore_current_blog(): void { global $wpdb; ++$GLOBALS['s']['restored']; $GLOBALS['s']['blog'] = 1; $wpdb->prefix = 'wp_1_'; }
+function wp_delete_post( int $id, bool $f = false ): object { $GLOBALS['s']['posts'][] = array( $GLOBALS['s']['blog'], $id, $f ); return (object) array( 'ID' => $id ); }
+function taxonomy_exists( string $t ): bool { return true; }
+function get_terms( array $a ): array { return in_array( $GLOBALS['s']['blog'], array( 1, 102 ), true ) ? array( 55 ) : array(); }
+function wp_delete_term( int $id, string $t ): bool { $GLOBALS['s']['terms'][] = array( $GLOBALS['s']['blog'], $id, $t ); return true; }
+function delete_option( string $o ): bool { $GLOBALS['s']['options'][ $GLOBALS['s']['blog'] ][] = $o; return true; }
+function delete_transient( string $t ): bool { $GLOBALS['s']['trans'][ $GLOBALS['s']['blog'] ][] = $t; return true; }
+function wp_clear_scheduled_hook( string $h ): int { $GLOBALS['s']['hooks'][] = array( $GLOBALS['s']['blog'], $h ); return 1; }
+function flush_rewrite_rules(): void { $GLOBALS['s']['flushed'][] = $GLOBALS['s']['blog']; }
+function get_home_path(): string { return __DIR__ . '/'; }
+function insert_with_markers( string $f, string $m, array $lines ): bool { $GLOBALS['s']['markers'][] = array( $m, $lines ); return true; }
 
 require __UNINSTALL_FILE__;
 
-$state = $GLOBALS['pwredir_test'];
-$ok = 102 === count( $state['switched_blogs'] )
-	&& 102 === $state['restored_count']
-	&& 102 === count( $state['dropped_tables'] )
-	&& in_array( 'wp_1_pwredir_404_log', $state['dropped_tables'], true )
-	&& in_array( 'wp_102_pwredir_404_log', $state['dropped_tables'], true )
-	&& 3 === count( $state['deleted_posts'] )
-	&& array( 1, 55, 'pwredir_category' ) === ( $state['deleted_terms'][0] ?? null )
-	&& in_array( 'pwredir_feature_settings_migrated_version', $state['deleted_options'][1] ?? array(), true )
-	&& in_array( 'pwredir_feature_settings_migrated_version', $state['deleted_options'][102] ?? array(), true )
-	&& 102 === count( $state['cleared_hooks'] )
-	&& 102 === count( $state['flushed_sites'] )
-	&& 1 === count( $state['marker_writes'] )
-	&& array() === ( $state['marker_writes'][0][2] ?? null );
-
+$s  = $GLOBALS['s'];
+$ok = 102 === count( $s['switched'] )
+	&& 102 === $s['restored']
+	&& 102 === count( $s['tables'] )
+	&& in_array( 'wp_1_pwredir_404_log', $s['tables'], true )
+	&& in_array( 'wp_102_pwredir_404_log', $s['tables'], true )
+	&& array( array( 1, 10, true ), array( 102, 1020, true ) ) === $s['posts']
+	&& array( array( 1, 55, 'pwredir_category' ), array( 102, 55, 'pwredir_category' ) ) === $s['terms']
+	&& in_array( 'pwredir_active_features', $s['options'][102] ?? array(), true )
+	&& in_array( 'pwredir_feature_404_log_settings', $s['options'][102] ?? array(), true )
+	&& in_array( '_transient_pwredir_sample', $s['options'][102] ?? array(), true )
+	&& in_array( 'pwredir_redirect_index', $s['trans'][102] ?? array(), true )
+	&& 102 === count( $s['hooks'] )
+	&& array( 102, 'pwredir_404_cleanup' ) === end( $s['hooks'] )
+	&& 102 === count( $s['flushed'] )
+	&& array( array( 'PressWOW Redirects', array() ) ) === $s['markers'];
 exit( $ok ? 0 : 1 );
 PHP;
 
 		try {
-			self::assertIsInt( file_put_contents( $htaccess_path, "# BEGIN PressWOW Redirects\nRewriteRule ^a /b [R=301,L]\n# END PressWOW Redirects\n# BEGIN WordPress\n# END WordPress\n" ) );
-			$probe_code = str_replace( '__UNINSTALL_FILE__', var_export( $uninstall, true ), $probe_script );
-			self::assertIsInt( file_put_contents( $fixture . '/probe.php', $probe_code ) );
+			file_put_contents( $fixture . '/.htaccess', "# BEGIN PressWOW Redirects\nRewriteRule ^a /b [R=301,L]\n# END PressWOW Redirects\n" );
+			file_put_contents( $fixture . '/probe.php', str_replace( '__UNINSTALL_FILE__', var_export( $uninstall, true ), $probe_script ) );
 
 			$output = array();
 			$code   = 0;
 			exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $fixture . '/probe.php' ) . ' 2>&1', $output, $code );
-
 			self::assertSame( 0, $code, implode( "\n", $output ) );
 		} finally {
-			$iterator = new \RecursiveIteratorIterator(
-				new \RecursiveDirectoryIterator( $fixture, \FilesystemIterator::SKIP_DOTS ),
-				\RecursiveIteratorIterator::CHILD_FIRST
-			);
-			foreach ( $iterator as $entry ) {
-				$entry->isDir() ? rmdir( $entry->getPathname() ) : unlink( $entry->getPathname() );
+			array_map( 'unlink', glob( $fixture . '/*' ) ?: array() );
+			if ( file_exists( $fixture . '/.htaccess' ) ) {
+				unlink( $fixture . '/.htaccess' );
 			}
 			rmdir( $fixture );
 		}

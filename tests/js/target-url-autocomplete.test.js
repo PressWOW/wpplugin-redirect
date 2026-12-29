@@ -1,24 +1,28 @@
 /**
- * PressWOW Redirect target URL autocomplete tests.
+ * PressWOW Redirect edit-screen and target URL autocomplete tests.
  *
  * @package
  */
 
 const path = require( 'path' );
 
-let autocompleteLoaded = false;
+let scriptLoaded = false;
 const originalAbortController = global.AbortController;
 const originalFetch = global.fetch;
 
-function loadAutocompleteScript() {
-	if ( ! autocompleteLoaded ) {
+const flushPromises = () => Promise.resolve().then( () => Promise.resolve() );
+
+function mountEditScreen( extraHtml = '' ) {
+	document.body.innerHTML = `<div class="pwredir-autocomplete-wrap"><input id="pwredir-target-url" type="text" value="" /></div>${ extraHtml }`;
+
+	if ( ! scriptLoaded ) {
 		require(
 			path.resolve(
 				__dirname,
 				'../../assets/js/target-url-autocomplete.js'
 			)
 		);
-		autocompleteLoaded = true;
+		scriptLoaded = true;
 	}
 
 	document.dispatchEvent(
@@ -26,24 +30,31 @@ function loadAutocompleteScript() {
 	);
 }
 
-function flushPromises() {
-	return Promise.resolve().then( () => Promise.resolve() );
+function typeTerm( input, value, advanceMs = 0 ) {
+	input.value = value;
+	input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
+	if ( advanceMs > 0 ) {
+		jest.advanceTimersByTime( advanceMs );
+	}
 }
 
-describe( 'target URL autocomplete', () => {
+const okResponse = ( data ) => ( {
+	ok: true,
+	json: () => Promise.resolve( data ),
+} );
+
+describe( 'redirect edit-screen script', () => {
 	beforeEach( () => {
 		jest.useFakeTimers();
-		document.body.innerHTML = `
-			<div class="pwredir-autocomplete-wrap">
-				<input id="pwredir-target-url" type="text" value="" />
-			</div>
-		`;
 		window.pwredirAutocomplete = {
 			restUrl: '/wp-json/pwredir/v1/',
 			nonce: 'rest-nonce',
+			reviewStatus: 'pwredir_review',
+			reviewLabel: 'Needs Review',
 			i18n: {
-				loading: 'Searching...',
-				noResults: 'No pages found.',
+				loading: '__loading__',
+				noResults: '__empty__',
+				listboxLabel: '__suggestions__',
 			},
 		};
 		global.fetch = jest.fn();
@@ -61,37 +72,35 @@ describe( 'target URL autocomplete', () => {
 		document.body.innerHTML = '';
 	} );
 
-	it( 'searches the protected REST endpoint and selects a result by keyboard', async () => {
-		global.fetch.mockResolvedValueOnce( {
-			ok: true,
-			json: () =>
-				Promise.resolve( [
-					{
-						title: 'PressWOW Target Page',
-						url: '/presswow-target-page/',
-						post_type_label: 'Page',
-					},
-				] ),
-		} );
+	it( 'debounces REST search, announces status, and selects via keyboard and mousedown', async () => {
+		global.fetch.mockResolvedValue(
+			okResponse( [
+				{
+					title: 'Target Page',
+					url: '/target-page/',
+					post_type_label: 'Page',
+				},
+			] )
+		);
 
-		loadAutocompleteScript();
-
+		mountEditScreen();
 		const input = document.getElementById( 'pwredir-target-url' );
+		const listbox = document.querySelector( '[role="listbox"]' );
+		const liveRegion = document.querySelector( '[role="status"]' );
 		const changed = jest.fn();
 		input.addEventListener( 'change', changed );
 
-		input.value = 'Target Page';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
+		expect( listbox.getAttribute( 'aria-label' ) ).toBe(
+			'__suggestions__'
+		);
+		expect( liveRegion.getAttribute( 'aria-live' ) ).toBe( 'polite' );
 
-		jest.advanceTimersByTime( 299 );
+		typeTerm( input, 'Target Page', 299 );
 		expect( global.fetch ).not.toHaveBeenCalled();
 
 		jest.advanceTimersByTime( 1 );
-
-		const listbox = document.querySelector( '.pwredir-autocomplete' );
 		expect( listbox.hidden ).toBe( false );
-		expect( listbox.textContent ).toContain( 'Searching...' );
-
+		expect( liveRegion.textContent ).toBe( '__loading__' );
 		await flushPromises();
 
 		expect( global.fetch ).toHaveBeenCalledWith(
@@ -100,7 +109,6 @@ describe( 'target URL autocomplete', () => {
 				headers: { 'X-WP-Nonce': 'rest-nonce' },
 			} )
 		);
-		expect( listbox.textContent ).toContain( 'PressWOW Target Page' );
 
 		input.dispatchEvent(
 			new window.KeyboardEvent( 'keydown', {
@@ -115,148 +123,154 @@ describe( 'target URL autocomplete', () => {
 				cancelable: true,
 			} )
 		);
-
-		expect( input.value ).toBe( '/presswow-target-page/' );
+		expect( input.value ).toBe( '/target-page/' );
 		expect( changed ).toHaveBeenCalledTimes( 1 );
 		expect( listbox.hidden ).toBe( true );
-	} );
 
-	it( 'does not query for short terms and hides the dropdown', async () => {
-		global.fetch.mockResolvedValueOnce( {
-			ok: true,
-			json: () =>
-				Promise.resolve( [
-					{
-						title: 'Old Result',
-						url: '/old-result/',
-						post_type_label: 'Page',
-					},
-				] ),
-		} );
-
-		loadAutocompleteScript();
-
-		const input = document.getElementById( 'pwredir-target-url' );
-		input.value = 'Old';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		jest.advanceTimersByTime( 300 );
+		typeTerm( input, 'Target', 300 );
 		await flushPromises();
-
-		const listbox = document.querySelector( '.pwredir-autocomplete' );
-		expect( listbox.hidden ).toBe( false );
-
-		input.value = 'x';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		jest.advanceTimersByTime( 300 );
-
-		expect( global.fetch ).toHaveBeenCalledTimes( 1 );
-		expect( listbox.hidden ).toBe( true );
-	} );
-
-	it( 'renders the configured empty-state text when no posts match', async () => {
-		global.fetch.mockResolvedValueOnce( {
-			ok: true,
-			json: () => Promise.resolve( [] ),
-		} );
-
-		loadAutocompleteScript();
-
-		const input = document.getElementById( 'pwredir-target-url' );
-		input.value = 'Missing';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		jest.advanceTimersByTime( 300 );
-		await flushPromises();
-
-		const listbox = document.querySelector( '.pwredir-autocomplete' );
-		expect( listbox.hidden ).toBe( false );
-		expect( listbox.textContent ).toContain( 'No pages found.' );
-	} );
-
-	it( 'aborts an in-flight search before starting the next one', () => {
-		const abort = jest.fn();
-
-		global.AbortController = jest.fn( () => ( {
-			abort,
-			signal: {},
-		} ) );
-		window.AbortController = global.AbortController;
-		global.fetch.mockReturnValue( new Promise( () => {} ) );
-
-		loadAutocompleteScript();
-
-		const input = document.getElementById( 'pwredir-target-url' );
-		input.value = 'First';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		jest.advanceTimersByTime( 300 );
-
-		input.value = 'Second';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		jest.advanceTimersByTime( 300 );
-
-		expect( abort ).toHaveBeenCalledTimes( 1 );
-	} );
-
-	it( 'hides the dropdown on non-OK HTTP responses and handles missing i18n with combobox ARIA attributes', async () => {
-		delete window.pwredirAutocomplete.i18n;
-		global.fetch.mockResolvedValueOnce( {
-			ok: false,
-			json: () => Promise.resolve( {} ),
-		} );
-
-		loadAutocompleteScript();
-
-		const input = document.getElementById( 'pwredir-target-url' );
-		expect( input.getAttribute( 'role' ) ).toBe( 'combobox' );
-		expect( input.getAttribute( 'aria-autocomplete' ) ).toBe( 'list' );
-		expect( input.getAttribute( 'aria-expanded' ) ).toBe( 'false' );
-
-		input.value = 'Error';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		jest.advanceTimersByTime( 300 );
-
-		const listbox = document.querySelector( '.pwredir-autocomplete' );
-		expect( listbox.hidden ).toBe( false );
-		expect( listbox.textContent ).toContain( 'Searching' );
-
-		await flushPromises();
-
-		expect( listbox.hidden ).toBe( true );
-		expect( input.getAttribute( 'aria-expanded' ) ).toBe( 'false' );
-	} );
-
-	it( 'prevents blur before selection on result mousedown', async () => {
-		global.fetch.mockResolvedValueOnce( {
-			ok: true,
-			json: () =>
-				Promise.resolve( [
-					{
-						title: 'Clickable Target Page',
-						url: '/clickable-target-page/',
-						post_type_label: 'Page',
-					},
-				] ),
-		} );
-
-		loadAutocompleteScript();
-
-		const input = document.getElementById( 'pwredir-target-url' );
-		input.value = 'Clickable';
-		input.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		jest.advanceTimersByTime( 300 );
-		await flushPromises();
-
-		const option = document.querySelector( '.pwredir-autocomplete__item' );
-		const mousedownEvent = new window.MouseEvent( 'mousedown', {
+		const option = document.querySelector( '[role="option"]' );
+		const mousedown = new window.MouseEvent( 'mousedown', {
 			bubbles: true,
 			cancelable: true,
 		} );
-		const notCancelled = option.dispatchEvent( mousedownEvent );
+		option.dispatchEvent( mousedown );
+		expect( mousedown.defaultPrevented ).toBe( true );
+		expect( input.value ).toBe( '/target-page/' );
+		expect( listbox.hidden ).toBe( true );
+	} );
 
-		expect( notCancelled ).toBe( false );
-		expect( mousedownEvent.defaultPrevented ).toBe( true );
-		expect( input.value ).toBe( '/clickable-target-page/' );
-		expect( document.querySelector( '.pwredir-autocomplete' ).hidden ).toBe(
-			true
+	it( 'aborts in-flight searches, clears stale items on short input, closes on blur, and handles HTTP errors', async () => {
+		const abort = jest.fn();
+		global.AbortController = jest.fn( () => ( { abort, signal: {} } ) );
+		window.AbortController = global.AbortController;
+		global.fetch
+			.mockResolvedValueOnce( okResponse( [] ) )
+			.mockResolvedValueOnce( {
+				ok: false,
+				json: () => Promise.resolve( {} ),
+			} )
+			.mockReturnValue( new Promise( () => {} ) );
+
+		mountEditScreen();
+		const input = document.getElementById( 'pwredir-target-url' );
+		const listbox = document.querySelector( '[role="listbox"]' );
+		const liveRegion = document.querySelector( '[role="status"]' );
+
+		expect( input.getAttribute( 'role' ) ).toBe( 'combobox' );
+		expect( input.getAttribute( 'aria-autocomplete' ) ).toBe( 'list' );
+
+		typeTerm( input, 'Missing', 300 );
+		await flushPromises();
+		expect( listbox.hidden ).toBe( false );
+		expect( liveRegion.textContent ).toBe( '__empty__' );
+
+		input.dispatchEvent( new Event( 'blur' ) );
+		expect( listbox.hidden ).toBe( true );
+
+		typeTerm( input, 'Error', 300 );
+		await flushPromises();
+		expect( listbox.hidden ).toBe( true );
+		expect( input.getAttribute( 'aria-expanded' ) ).toBe( 'false' );
+
+		typeTerm( input, 'First', 300 );
+		const callsBeforeShort = global.fetch.mock.calls.length;
+		typeTerm( input, 'x' );
+		expect( abort ).toHaveBeenCalledTimes( 1 );
+		expect( listbox.hidden ).toBe( true );
+
+		input.value = 'xx';
+		input.dispatchEvent( new Event( 'focus' ) );
+		expect( listbox.hidden ).toBe( true );
+		expect( global.fetch ).toHaveBeenCalledTimes( callsBeforeShort );
+	} );
+
+	it( 'prevents blur on dropdown mousedown, cancels pending debounce on blur, and ignores stale responses', async () => {
+		let resolveFirst;
+		let resolveSecond;
+		global.fetch
+			.mockReturnValueOnce(
+				new Promise( ( resolve ) => {
+					resolveFirst = resolve;
+				} )
+			)
+			.mockReturnValueOnce(
+				new Promise( ( resolve ) => {
+					resolveSecond = resolve;
+				} )
+			);
+
+		mountEditScreen();
+		const input = document.getElementById( 'pwredir-target-url' );
+		const listbox = document.querySelector( '[role="listbox"]' );
+
+		// Blur before debounce fires cancels the pending search.
+		typeTerm( input, 'Pending', 100 );
+		input.dispatchEvent( new Event( 'blur' ) );
+		jest.advanceTimersByTime( 300 );
+		expect( global.fetch ).not.toHaveBeenCalled();
+		expect( listbox.hidden ).toBe( true );
+
+		// Newer request wins even when an older aborted request resolves later.
+		typeTerm( input, 'First', 300 );
+		typeTerm( input, 'Second', 300 );
+		resolveSecond(
+			okResponse( [
+				{ title: 'Fresh', url: '/fresh/', post_type_label: 'Page' },
+			] )
 		);
+		await flushPromises();
+		expect( listbox.textContent ).toContain( 'Fresh' );
+
+		resolveFirst(
+			okResponse( [
+				{ title: 'Stale', url: '/stale/', post_type_label: 'Page' },
+			] )
+		);
+		await flushPromises();
+		expect( listbox.hidden ).toBe( false );
+		expect( listbox.textContent ).toContain( 'Fresh' );
+		expect( listbox.textContent ).not.toContain( 'Stale' );
+
+		// Mousedown on the dropdown container itself prevents input blur without selecting.
+		const containerDown = new window.MouseEvent( 'mousedown', {
+			bubbles: true,
+			cancelable: true,
+		} );
+		listbox.dispatchEvent( containerDown );
+		expect( containerDown.defaultPrevented ).toBe( true );
+		expect( input.value ).toBe( 'Second' );
+		expect( listbox.hidden ).toBe( false );
+	} );
+
+	it( 'syncs HTTP status descriptions and simplifies post status options for Review posts', () => {
+		mountEditScreen(
+			'<select id="pwredir-http-code"><option value="301" data-description="desc-301" selected>301</option><option value="308" data-description="desc-308">308</option></select>' +
+				'<p id="pwredir-http-code-description">desc-301</p>' +
+				'<input id="hidden_post_status" type="hidden" value="pwredir_review" />' +
+				'<span id="post-status-display">Draft</span>' +
+				'<select id="post_status"><option value="publish">Published</option><option value="pending">Pending</option><option value="draft" selected>Draft</option></select>' +
+				'<a class="edit-visibility">Edit</a>'
+		);
+
+		const codeSelect = document.getElementById( 'pwredir-http-code' );
+		codeSelect.value = '308';
+		codeSelect.dispatchEvent( new Event( 'change', { bubbles: true } ) );
+		expect(
+			document.getElementById( 'pwredir-http-code-description' )
+				.textContent
+		).toBe( 'desc-308' );
+
+		const statusSelect = document.getElementById( 'post_status' );
+		expect(
+			statusSelect.querySelector( 'option[value="pending"]' )
+		).toBeNull();
+		expect( statusSelect.value ).toBe( 'pwredir_review' );
+		expect(
+			document.getElementById( 'post-status-display' ).textContent
+		).toBe( 'Needs Review' );
+		expect(
+			document.querySelector( '.edit-visibility' ).style.display
+		).toBe( 'none' );
 	} );
 } );

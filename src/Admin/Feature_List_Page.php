@@ -1,15 +1,15 @@
 <?php
 /**
  * GENERATED FILE - DO NOT EDIT.
- * Source: scripts/templates/plugin-kernel/Feature_List_Page.redirect.php.tpl
+ * Source: scripts/templates/plugin-kernel/Feature_List_Page.clean.php.tpl
  * Regenerate with: scripts/sync-plugin-kernel
  */
 /**
  * Feature list section on the core Tools screen.
  *
  * Renders a plugin-list-style feature table with an inline native settings
- * accordion for each feature that ships a settings schema, printed into the
- * core Tools > Available Tools page via the `tool_box` action so every
+ * accordion for each feature that ships a `settings.json` schema, printed into
+ * the core Tools > Available Tools page via the `tool_box` action so every
  * PressWOW plugin's feature list lives in one predictable place instead of
  * each plugin registering its own admin page.
  *
@@ -21,16 +21,14 @@ declare( strict_types=1 );
 namespace PressWOW\Redirect\Admin;
 
 /**
- * Admin controller for the feature toggle list on the Tools screen.
+ * Admin feature list rendered on the Tools screen.
  */
 class Feature_List_Page {
 
 	/**
-	 * DOM id of the feature list section.
+	 * DOM id of the feature list section and table.
 	 */
 	private const SECTION_ID = 'pwredir-features';
-
-	private const SETTINGS_MIGRATION_VERSION = 1;
 
 	/**
 	 * Constructor.
@@ -50,9 +48,7 @@ class Feature_List_Page {
 	 */
 	public function register_hooks(): void {
 		add_action( 'tool_box', array( $this, 'render_tool_box' ) );
-		add_action( 'admin_init', array( $this->feature_manager, 'migrate_autoload_policy' ), 1 );
 		add_action( 'admin_init', array( $this, 'handle_actions' ) );
-		add_action( 'admin_init', array( $this, 'maybe_migrate_settings' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_assets' ) );
 		add_filter( 'plugin_action_links_' . PWREDIR_BASENAME, array( $this, 'add_plugin_action_links' ) );
 	}
@@ -117,24 +113,6 @@ class Feature_List_Page {
 	}
 
 	/**
-	 * Migrate legacy feature settings into native option arrays.
-	 *
-	 * @return void
-	 */
-	public function maybe_migrate_settings(): void {
-		$version_option = 'pwredir_feature_settings_migrated_version';
-		if ( self::SETTINGS_MIGRATION_VERSION <= (int) get_option( $version_option, 0 ) ) {
-			return;
-		}
-
-		$this->feature_settings->maybe_migrate_all( $this->feature_manager->get_all_features() );
-		$updated = update_option( $version_option, self::SETTINGS_MIGRATION_VERSION, true );
-		if ( ! $updated ) {
-			wp_set_option_autoload( $version_option, true );
-		}
-	}
-
-	/**
 	 * Enqueue admin assets on the Tools screen only.
 	 *
 	 * @param string $hook Current admin page hook.
@@ -154,7 +132,7 @@ class Feature_List_Page {
 	}
 
 	/**
-	 * Render the feature toggle section on the Tools screen.
+	 * Render the feature list section on the Tools screen.
 	 *
 	 * @return void
 	 */
@@ -164,13 +142,9 @@ class Feature_List_Page {
 		}
 
 		$features = $this->feature_manager->get_all_features();
-
-		if ( empty( $features ) ) {
-			echo '<div class="pwredir-feature-list-section"><h2>' . esc_html__( 'Redirect Features', 'presswow-redirect' ) . '</h2><p>' . esc_html__( 'No features found. Add features to the features/ directory.', 'presswow-redirect' ) . '</p></div>';
-			return;
-		}
-
-		$settings_slug = $this->get_open_settings_slug();
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only settings panel selection.
+		$raw_settings_slug = $_GET['pwredir_settings'] ?? '';
+		$settings_slug     = is_string( $raw_settings_slug ) ? sanitize_text_field( wp_unslash( $raw_settings_slug ) ) : '';
 
 		?>
 		<div class="pwredir-feature-list-section">
@@ -178,33 +152,44 @@ class Feature_List_Page {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Redirect confirmation notice.
 		$raw_saved = $_GET['pwredir_saved'] ?? '';
 		if ( is_string( $raw_saved ) && '1' === sanitize_key( wp_unslash( $raw_saved ) ) ) {
-			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Settings saved.', 'presswow-redirect' ) . '</p></div>';
+			wp_admin_notice(
+				esc_html__( 'Settings saved.', 'presswow-redirect' ),
+				array(
+					'type'        => 'success',
+					'dismissible' => true,
+				)
+			);
 		}
 		?>
 			<h2><?php esc_html_e( 'Redirect Features', 'presswow-redirect' ); ?></h2>
-			<table id="<?php echo esc_attr( self::SECTION_ID ); ?>" class="wp-list-table widefat plugins pwredir-feature-list">
-				<thead>
-					<tr>
-						<th scope="col" class="manage-column column-name column-primary">
-		<?php esc_html_e( 'Feature', 'presswow-redirect' ); ?>
-						</th>
-						<th scope="col" class="manage-column column-description">
-		<?php esc_html_e( 'Description', 'presswow-redirect' ); ?>
-						</th>
-					</tr>
-				</thead>
-				<tbody>
-		<?php foreach ( $features as $slug => $feature ) : ?>
-			<?php $this->render_feature_row( $slug, $feature, $settings_slug ); ?>
-					<?php endforeach; ?>
-				</tbody>
-			</table>
+
+		<?php if ( empty( $features ) ) : ?>
+				<p><?php esc_html_e( 'No features found. Add features to the features/ directory.', 'presswow-redirect' ); ?></p>
+			<?php else : ?>
+				<table id="<?php echo esc_attr( self::SECTION_ID ); ?>" class="wp-list-table widefat plugins pwredir-feature-list">
+					<thead>
+						<tr>
+							<th scope="col" class="manage-column column-name column-primary">
+				<?php esc_html_e( 'Feature', 'presswow-redirect' ); ?>
+							</th>
+							<th scope="col" class="manage-column column-description">
+				<?php esc_html_e( 'Description', 'presswow-redirect' ); ?>
+							</th>
+						</tr>
+					</thead>
+					<tbody>
+				<?php foreach ( $features as $slug => $feature ) : ?>
+					<?php $this->render_feature_row( $slug, $feature, $settings_slug ); ?>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+			<?php endif; ?>
 		</div>
 		<?php
 	}
 
 	/**
-	 * Render a single feature row, with optional inline settings accordion.
+	 * Render a single feature row.
 	 *
 	 * @param string $slug          Feature slug.
 	 * @param array{name?: string, version?: string, description?: string, path?: string} $feature Feature data from feature.json.
@@ -299,7 +284,7 @@ class Feature_List_Page {
 
 		check_admin_referer( 'pwredir_save_settings_' . $slug );
 
-		$feature = $this->feature_manager->get_feature( $slug );
+		$feature = $this->feature_manager->get_feature_metadata( $slug );
 		if ( null === $feature || ! $this->feature_settings->has_settings( $feature ) ) {
 			return;
 		}
@@ -343,7 +328,7 @@ class Feature_List_Page {
 	}
 
 	/**
-	 * Build URL for toggling the inline settings accordion.
+	 * Build URL for toggling the settings accordion.
 	 *
 	 * @param string $slug Feature slug.
 	 * @param bool   $open Whether to open settings.
@@ -370,17 +355,6 @@ class Feature_List_Page {
 			array( 'pwredir_settings' => $slug ),
 			admin_url( 'tools.php' )
 		) . '#' . $this->get_feature_anchor( $slug );
-	}
-
-	/**
-	 * Get the currently open settings slug from the query string.
-	 *
-	 * @return string Feature slug, or empty string if none open.
-	 */
-	private function get_open_settings_slug(): string {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$raw = $_GET['pwredir_settings'] ?? '';
-		return is_string( $raw ) ? sanitize_text_field( wp_unslash( $raw ) ) : '';
 	}
 
 	/**

@@ -49,7 +49,7 @@
         "registry:check": "phpunit --configuration qa/phpunittests/phpunit.xml.dist --filter Generated_Registry_Test",
         "test:integration": [
             "Composer\\Config::disableProcessTimeout",
-            "npm run test:php --"
+            "pnpm run test:php"
         ],
         "test:php": "@test:integration",
         "test:unit": "phpunit --configuration qa/phpunittests/phpunit.xml.dist",

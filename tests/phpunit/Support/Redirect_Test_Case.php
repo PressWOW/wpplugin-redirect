@@ -15,12 +15,21 @@ use PressWOW\Redirect\Services\Redirect_Query;
 use PressWOW\Redirect\Taxonomies\Redirect_Category_Taxonomy;
 
 /**
- * Registers redirect-owned WordPress objects for isolated integration tests.
+ * Registers redirect-owned WordPress objects and provides redirect trapping for integration tests.
  */
 abstract class Redirect_Test_Case extends \WP_UnitTestCase {
 
+	/**
+	 * Captured redirect from the last trapped wp_redirect() / wp_safe_redirect() call.
+	 *
+	 * @var array{location: string, status: int}|null
+	 */
+	protected ?array $captured_redirect = null;
+
 	public function set_up(): void {
 		parent::set_up();
+
+		$this->captured_redirect = null;
 
 		( new Redirect_Category_Taxonomy() )->register();
 		( new Redirect_Post_Type() )->register();
@@ -32,14 +41,13 @@ abstract class Redirect_Test_Case extends \WP_UnitTestCase {
 	}
 
 	public function tear_down(): void {
+		remove_filter( 'wp_redirect_status', array( $this, 'trap_redirect_status' ), PHP_INT_MAX );
+
 		Log_404_Table::drop_table();
 		Redirect_Query::invalidate_cache();
 
 		delete_option( 'pwredir_active_features' );
-		delete_option( 'pwredir_active_features_autoload_version' );
-		delete_option( 'pwredir_feature_settings_migrated_version' );
 		delete_option( 'pwredir_404_log_db_version' );
-		delete_option( 'pwredir_target_rules_version' );
 		delete_option( 'pwredir_feature_404_log_settings' );
 		delete_option( 'pwredir_feature_auto_redirects_settings' );
 
@@ -55,5 +63,37 @@ abstract class Redirect_Test_Case extends \WP_UnitTestCase {
 		unset( $_SERVER['HTTP_REFERER'], $_SERVER['HTTP_USER_AGENT'] );
 
 		parent::tear_down();
+	}
+
+	/**
+	 * Capture a redirect after wp_redirect filters run and abort before headers or exit.
+	 */
+	public function trap_redirect_status( int $status, string $location ): int {
+		$this->captured_redirect = array(
+			'location' => $location,
+			'status'   => $status,
+		);
+
+		throw new Redirect_Trapped_Exception();
+	}
+
+	/**
+	 * Run a callback while trapping wp_redirect() / wp_safe_redirect().
+	 *
+	 * @return array{location: string, status: int}|null
+	 */
+	protected function run_trapped_redirect( callable $callback ): ?array {
+		$this->captured_redirect = null;
+		add_filter( 'wp_redirect_status', array( $this, 'trap_redirect_status' ), PHP_INT_MAX, 2 );
+
+		try {
+			$callback();
+		} catch ( Redirect_Trapped_Exception ) {
+			// Captured Location and status before headers or exit.
+		} finally {
+			remove_filter( 'wp_redirect_status', array( $this, 'trap_redirect_status' ), PHP_INT_MAX );
+		}
+
+		return $this->captured_redirect;
 	}
 }
