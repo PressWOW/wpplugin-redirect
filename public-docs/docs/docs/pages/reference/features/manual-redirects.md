@@ -1,26 +1,26 @@
 ---
 # docs-prior-knowledge: Knows how to open Tools > Available Tools in WordPress Admin.
-# docs-task: Look up every field, HTTP status code, matching rule, .htaccess rule behavior, and limit of Manual Redirects.
-# docs-goal: Configure and predict Manual Redirects behavior with complete accuracy.
-# docs-scope: Activation, Tools > Redirects screen, Redirect Details fields table (4 columns), Redirect Categories, exact vs. wildcard matching rules and evaluation order, query string and #fragment handling, protected WordPress paths, Apache .htaccess sync and PHP fallback, frontend 404 toolbar Create Redirect action, and limits.
-# docs-out-of-scope: Step-by-step first-time walkthrough (link to Set up manual redirects) or PHP/REST/Abilities API details (link to Developer reference).
+# docs-task: Look up every field, UI control, HTTP status code, matching rule, conflict rule, and limit of Manual Redirects.
+# docs-goal: Configure and predict Manual Redirects behavior with complete accuracy in WordPress Admin.
+# docs-scope: Activation, Tools > Redirects list screen, Redirect Details fields table (4 columns), Redirect Categories, HTTP status codes, exact vs. wildcard matching rules and evaluation priority, query string and #fragment handling, local origin normalization, protected WordPress paths, conflict detection and /random/ warnings, frontend 404 admin bar Create Redirect link, and limits.
+# docs-out-of-scope: Step-by-step first-time walkthrough (link to Set up manual redirects), Apache .htaccess block format or PHP fallback internals, internal meta keys, or PHP/REST/Abilities API details (link to Developer reference).
 # docs-screenshot: ../../guides/manual-redirects-list.png | WordPress 7.2 wp-env (en_US, 1280px, default light admin theme) | Tools > Redirects (edit.php?post_type=pwredir_redirect) with Manual Redirects and Auto Redirects active, showing exact, wildcard, and auto-created rows, HTTP Code auto-created icon, Redirect Categories, and Categories view link; cropped to the list table and view tabs.
 # docs-screenshot: ../../guides/manual-redirect-editor.png | WordPress 7.2 wp-env (en_US, 1280px, default light admin theme) | Add New Redirect (post-new.php?post_type=pwredir_redirect) with /old-pricing-2025 in Source Path, autocomplete dropdown open for Target URL, and 301 Moved Permanently selected; cropped to Redirect Details and sidebar Publish and Redirect Categories panels.
 title: Manual Redirects
 order: 10
 seo:
-  description: Complete reference for Manual Redirects in PressWOW Redirect, including fields, HTTP status codes, wildcard matching rules, priority order, and .htaccess sync.
+  description: Complete reference for Manual Redirects in PressWOW Redirect, including fields, UI controls, HTTP status codes, wildcard matching rules, priority order, conflict checks, and limits.
 ---
 
-Manual Redirects lets you create, categorize, and manage exact and wildcard HTTP redirects in WordPress Admin. Published rules sync to Apache `.htaccess` so the server handles redirects before WordPress loads, and fall back to WordPress PHP when required.
+Manual Redirects lets you create, categorize, and manage exact and wildcard HTTP redirects in WordPress Admin.
 
 ## Activation and settings
 
-You activate or deactivate **Manual Redirects** under **Tools** > **Available Tools** in the **Redirect Features** section.
+Under **Tools** > **Available Tools**, in the **Redirect Features** section, activate or deactivate **Manual Redirects**.
 
-Manual Redirects has no inline **Settings** accordion under **Tools** > **Available Tools**. Activating **Manual Redirects** or **Auto Redirects** enables the **Tools** > **Redirects** screen, redirect matching, conflict checks, and `.htaccess` synchronization. Activating **Manual Redirects** also adds the **Create Redirect** link to the frontend WordPress admin bar on 404 pages.
+Manual Redirects has no inline **Settings** accordion under **Tools** > **Available Tools**. Activating **Manual Redirects** or **Auto Redirects** enables the **Tools** > **Redirects** screen, redirect matching, and conflict checks. Activating **Manual Redirects** also adds the **Create Redirect** link to the frontend WordPress admin bar on 404 pages. Published redirects work automatically on any web server; see [Developer reference](../developer.md) for Apache server details.
 
-Only administrators (and other users with the `manage_options` capability) can open **Tools** > **Redirects**, edit redirects, or use the **Create Redirect** link in the WordPress admin bar on frontend 404 pages.
+Only administrators can open **Tools** > **Redirects**, edit redirects, or use the **Create Redirect** link in the WordPress admin bar on frontend 404 pages.
 
 ## Tools > Redirects list screen
 
@@ -28,7 +28,7 @@ The **Tools** > **Redirects** screen lists every redirect stored on your site, i
 
 ![Redirects list table in WordPress Admin showing Add New Redirect, All, Published, and Categories view links, Search Redirects, Bulk actions, and four redirect rows with Source Path, Target URL, HTTP Code including the auto-created refresh icon, Redirect Categories, and Date columns](../../guides/manual-redirects-list.png)
 
-The list screen includes the following table columns and controls:
+The list screen includes the following columns and controls:
 
 - **Source Path**: Primary column showing each redirect’s source path in code font. Select a source path to open the **Edit Redirect** screen.
 - **Target URL**: Destination relative path or full URL stored for the redirect.
@@ -41,9 +41,9 @@ The list screen includes the following table columns and controls:
 
 ## Redirect editor fields and controls
 
-On **Tools** > **Redirects**, select **Add New Redirect** or open an existing row to configure a redirect in the **Redirect Details** meta box and sidebar panels.
+On **Tools** > **Redirects**, select **Add New Redirect** or select an existing redirect to configure it in the **Redirect Details** panel and sidebar panels.
 
-![Redirect Details meta box showing /old-pricing-2025 in Source Path, Pricing entered in Target URL with an open autocomplete suggestion for Pricing and plans at /pricing/, and 301 Moved Permanently selected in HTTP Status Code, beside the Publish and Redirect Categories sidebar panels](../../guides/manual-redirect-editor.png)
+![Redirect Details panel showing /old-pricing-2025 in Source Path, Pricing entered in Target URL with an open autocomplete suggestion for Pricing and plans at /pricing/, and 301 Moved Permanently selected in HTTP Status Code, beside the Publish and Redirect Categories sidebar panels](../../guides/manual-redirect-editor.png)
 
 For redirects created by **Auto Redirects**, **Redirect Details** displays an italicized note beneath the fields stating that the redirect was auto-created when a post slug changed.
 
@@ -51,11 +51,13 @@ The following table documents every field and panel control on the **Add New Red
 
 | Setting | Default | Values and behavior | Effect |
 | --- | --- | --- | --- |
-| **Source Path** (`_pwredir_source_path`) | Empty (or prefilled from `source_path` query parameter) | Required root-relative path starting with `/`. If you omit the leading `/`, PressWOW Redirect adds it on save. Supports `*` wildcards. Rejects full `http://` or `https://` URLs and protected core prefixes (`/wp-login.php`, `/wp-admin`, `/wp-includes`) with an error notice and saves no changes to **Redirect Details**. When you open the editor from the **Create Redirect** link in the WordPress admin bar on frontend 404 pages or the **Create Redirect** row action on **Tools** > **404 Log**, the field prefills with the requested URL path (without query parameters). | Defines the incoming request path pattern that triggers the redirect and sets the redirect’s internal title. |
-| **Target URL** (`_pwredir_target_url`) | Empty | Relative path (`/new-page`) or full HTTP or HTTPS URL (`https://example.com/page`). If you omit the leading `/` on a relative path, PressWOW Redirect adds it on save. When you enter at least 2 characters, live autocomplete lists up to 10 matching published public posts and pages. Press **Arrow Down** or **Arrow Up** to move through suggestions, press **Enter** or select a suggestion to insert its relative permalink, or press **Escape** to close the list. Empty targets do not match at runtime and are omitted from `.htaccess`. | Sets the redirect destination. At runtime and in `.htaccess`, relative paths and full URLs whose host matches your **Site Address (URL)** or **WordPress Address (URL)** (including `www.` and non-`www.` variants) normalize to the **Site Address (URL)** origin without modifying stored metadata. |
-| **HTTP Status Code** (`_pwredir_http_code`) | **301 Moved Permanently** | Select one of four supported codes: **301 Moved Permanently**, **302 Found (Temporary)**, **307 Temporary Redirect**, or **308 Permanent Redirect**. Selecting a code updates the helper description beneath the dropdown. PressWOW Redirect does not support other HTTP codes such as `410`. | Sends the chosen HTTP status code in Apache `RewriteRule` directives and PHP redirect responses. |
-| **Redirect Categories** (`pwredir_category`) | None | Optional nested categories (with parent and child levels) in the sidebar (**All Redirect Categories**, **Most Used**, **+ Add New Redirect Category**), also managed through the **Categories** view link on **Tools** > **Redirects**. | Groups redirects for organization and category filtering in WordPress Admin. Does not change redirect matching behavior. |
-| **Status** (in **Publish** panel) | **Draft** (before publishing) | Supports **Published** (active), **Draft** (inactive), **Scheduled** (activates and syncs `.htaccess` when the scheduled time arrives), and **Review** (inactive conflict-review status). PressWOW Redirect removes **Pending Review** from the status list and hides **Visibility** editing. | Controls whether the redirect is active. Only **Published** redirects run in `.htaccess` and PHP. |
+| **Source Path** | Empty (or prefilled from a **Create Redirect** link) | Required relative path starting with `/` (PressWOW Redirect adds a missing leading `/` on save). Supports `*` wildcards. Rejects full `http://` or `https://` URLs and protected WordPress core paths (`/wp-login.php`, `/wp-admin`, `/wp-includes`) with an error notice without saving changes. Prefills with the requested path (without query parameters) when opened from a **Create Redirect** link on a frontend 404 page or in **Tools** > **404 Log**. | Defines the incoming request path pattern that triggers the redirect and sets the redirect’s internal title. |
+| **Target URL** | Empty | Relative path (`/new-page`) or full HTTP or HTTPS URL (`https://example.com/page`). PressWOW Redirect adds a missing leading `/` on relative paths when you save. Entering 2 or more characters opens live autocomplete for up to 10 matching published public posts and pages. Redirects with an empty target do not run. | Sets the redirect destination. Relative paths and full URLs whose host matches your **Site Address (URL)** or **WordPress Address (URL)** (including `www.` and non-`www.` variants) normalize to your **Site Address (URL)** origin without modifying the saved value. |
+| **HTTP Status Code** | **301 Moved Permanently** | Select one of four supported codes: **301 Moved Permanently**, **302 Found (Temporary)**, **307 Temporary Redirect**, or **308 Permanent Redirect**. Selecting a code updates the helper description beneath the dropdown. PressWOW Redirect does not support other HTTP codes such as `410`. | Sends the chosen HTTP status code when the redirect runs. |
+| **Redirect Categories** | None | Optional nested categories (with parent and child levels) in the sidebar (**All Redirect Categories**, **Most Used**, **+ Add New Redirect Category**), also managed through the **Categories** view link on **Tools** > **Redirects**. | Groups redirects for organization and category filtering in WordPress Admin. Does not change redirect matching behavior. |
+| **Status** (in **Publish** panel) | **Draft** (before publishing) | Supports **Published** (active), **Draft** (inactive), **Scheduled** (activates automatically when the scheduled time arrives), and **Review** (inactive conflict-review status). PressWOW Redirect removes **Pending Review** from the status list and hides **Visibility** editing. | Controls whether the redirect is active. Only **Published** redirects run for visitors. |
+
+In the **Target URL** autocomplete list, to move through suggestions, press **Arrow Down** or **Arrow Up**; to insert a suggestion’s relative permalink, press **Enter** or select it; to close the list, press **Escape**.
 
 ### Supported HTTP status codes
 
@@ -70,11 +72,11 @@ The **HTTP Status Code** dropdown has four status codes. PressWOW Redirect does 
 
 ## Matching rules and evaluation priority
 
-PressWOW Redirect evaluates incoming request paths identically in Apache `.htaccess` and WordPress PHP, subject to the `.htaccess` and server constraints in the Apache .htaccess generation and PHP fallback section.
+PressWOW Redirect evaluates incoming request paths against all published redirects in a fixed order.
 
 ### Path normalization and wildcard behavior
 
-The matcher applies the following rules to every incoming request path:
+Every incoming request path follows these matching rules:
 
 - **Case-insensitive matching**: `/Old-Page` and `/old-page` match the same rule.
 - **Path-only matching**: **Source Path** matches only the URL path, not query strings. PressWOW Redirect separates incoming query strings before matching and passes them through to the target URL.
@@ -89,7 +91,7 @@ When more than one published redirect could match a request path, PressWOW Redir
 
 1. **Exact rules first**: All exact rules take precedence over all wildcard rules.
 2. **Most specific wildcard rule**: PressWOW Redirect sorts wildcard rules by descending literal character count (all characters except `*`, including `/` characters). For example, it evaluates `/docs/guides/*` (13 literal characters) before `/docs/*` (6 literal characters).
-3. **Lowest redirect post ID**: If two exact rules share the same normalized path or two wildcard rules have the same literal character count, the rule with the lower WordPress post ID applies.
+3. **Older redirect first**: If two exact rules share the same normalized path or two wildcard rules have the same literal character count, the older redirect (lower WordPress post ID) applies.
 
 ### Targets, query strings, and fragments
 
@@ -101,7 +103,7 @@ Incoming query strings pass through to the target URL automatically:
 - If the target URL already contains query parameters, PressWOW Redirect appends `&` followed by the incoming query string.
 - If the target URL includes a `#fragment` anchor, PressWOW Redirect inserts the incoming query string before the `#fragment`.
 
-Relative path targets (such as `/pricing/`) and full URLs whose host matches your **Site Address (URL)** or **WordPress Address (URL)** (including `www.` and non-`www.` variants) resolve to your configured **Site Address (URL)** origin at runtime and in `.htaccess`. Stored metadata in the database stays unchanged.
+Relative path targets (such as `/pricing/`) and full URLs whose host matches your **Site Address (URL)** or **WordPress Address (URL)** (including `www.` and non-`www.` variants) resolve to your configured **Site Address (URL)** origin when the redirect runs. The saved value in WordPress Admin stays unchanged.
 
 ### Protected WordPress core paths
 
@@ -111,70 +113,24 @@ PressWOW Redirect protects three WordPress core path prefixes with a case-insens
 - `/wp-admin`
 - `/wp-includes`
 
-You cannot save a redirect whose **Source Path** starts with any of these prefixes, and requests matching these prefixes bypass all redirect rules in both Apache `.htaccess` and WordPress PHP.
+You cannot save a redirect whose **Source Path** starts with any of these prefixes, and requests matching these prefixes bypass all redirect rules.
 
-## Apache .htaccess generation and PHP fallback
-
-On Apache servers with a writable `.htaccess` file, PressWOW Redirect writes published rules to `.htaccess` inside `# BEGIN PressWOW Redirects` and `# END PressWOW Redirects` markers placed directly before `# BEGIN WordPress`. Placing the block before `# BEGIN WordPress` lets Apache serve redirects before loading PHP or WordPress.
-
-### Generated .htaccess format
-
-The following example shows the structure of the managed block in `.htaccess` for one exact rule and one wildcard rule.
-
-```apache
-# BEGIN PressWOW Redirects
-<IfModule mod_rewrite.c>
-RewriteEngine On
-RewriteRule ^wp-login\.php - [L,NC]
-RewriteRule ^wp-admin - [L,NC]
-RewriteRule ^wp-includes - [L,NC]
-RewriteRule ^old-pricing/?$ https://example.com/pricing/ [R=301,L,NC,QSA,NE]
-RewriteRule ^legacy-docs/.*$ https://example.com/documentation/ [R=301,L,NC,QSA,NE]
-</IfModule>
-# END PressWOW Redirects
-```
-
-Each exported rule uses the `RewriteRule <pattern> <target> [R=<code>,L,NC,QSA,NE]` directive. Before writing a target URL to `.htaccess`, PressWOW Redirect percent-encodes whitespace, ASCII control characters, double quotes, and backslashes, and escapes `$` as `\$` so Apache does not treat `$` as a backreference.
-
-### Automatic sync and clearing triggers
-
-PressWOW Redirect locks and rewrites the `.htaccess` block automatically on these events:
-
-- Saving, trashing, restoring, or permanently deleting a redirect.
-- Publishing a scheduled redirect when its scheduled time arrives.
-- Updating **Site Address (URL)** or **WordPress Address (URL)** under **Settings** > **General**.
-- Activating the first redirect feature (**Manual Redirects** or **Auto Redirects**) or reactivating the plugin while at least one redirect feature is active.
-
-PressWOW Redirect clears the rules inside `# BEGIN PressWOW Redirects` when any of these events occur:
-
-- Both **Manual Redirects** and **Auto Redirects** are deactivated.
-- The PressWOW Redirect plugin is deactivated or deleted.
-- Zero published redirects remain on the site.
-
-### PHP fallback boundary and server behavior
-
-WordPress PHP serves redirects in the same priority order whenever Apache cannot handle a rule:
-
-- **Rules with `#fragment` targets**: The Apache `QSA` flag appends incoming query strings after a `#fragment` instead of before it. To preserve correct URL formatting and priority order, `.htaccess` export stops at the first published rule whose target contains `#`. WordPress PHP serves that rule and every lower-priority rule after it.
-- **Non-Apache servers or read-only `.htaccess`**: On Nginx or other non-Apache servers, or when `.htaccess` is not writable, WordPress PHP serves all published redirects at runtime without errors.
-- **Encoded slashes (`%2F`) on Apache**: Apache can reject requests containing `%2F` before rewrite rules run, depending on how `AllowEncodedSlashes` is configured. Whether Apache and PHP handle `%2F` the same way depends on your web server configuration.
-
-## Conflict detection and frontend 404 admin bar
+## Conflict detection and the 404 admin bar shortcut
 
 PressWOW Redirect checks for conflicts with live content and adds a **Create Redirect** shortcut to the WordPress admin bar on frontend 404 pages.
 
-### Conflict review and /random/ warnings
+### Conflict review and `/random/` warnings
 
 Two automated checks run whenever **Manual Redirects** or **Auto Redirects** is active:
 
-- **Published content conflicts**: Publishing a post, page, or public custom post type whose URL matches a published exact or wildcard redirect moves that redirect to the inactive **Review** status and updates `.htaccess`. Saving a published wildcard redirect that matches an existing published post or page also moves the redirect to **Review**. When redirects are in **Review**, **Tools** > **Redirects** displays a warning banner with a **View** link to the **Review** filter.
-- **/random/ endpoint conflicts**: If a published redirect matches the built-in `/random/` endpoint in WordPress 7.2 (or a customized random base) while **Disable Random Redirect** is inactive, **Tools** > **Redirects** displays a warning banner with a link to activate **Disable Random Redirect**.
+- **Published content conflicts**: Publishing a post, page, or public custom post type whose URL matches a published exact or wildcard redirect moves that redirect to the inactive **Review** status. Saving a published wildcard redirect that matches an existing published post, page, or public custom post type also moves the redirect to **Review**. When redirects are in **Review**, **Tools** > **Redirects** displays a warning banner with a **View** link to the **Review** filter.
+- **`/random/` endpoint conflicts**: If a published redirect matches the built-in `/random/` endpoint in WordPress 7.2 (or a customized random base) while **Disable Random Redirect** is inactive, **Tools** > **Redirects** displays a warning banner with a **Manage Disable Random Redirect** link to **Tools** > **Available Tools**, where you can activate **Disable Random Redirect**.
 
 ### Create Redirect shortcut on frontend 404 pages
 
-While **Manual Redirects** is active, if you have the `manage_options` capability, the WordPress admin bar displays a **Create Redirect** link on frontend 404 pages. Selecting **Create Redirect** opens **Add New Redirect** and prefills **Source Path** with the requested 404 URL path (without query parameters).
+While **Manual Redirects** is active, administrators see a **Create Redirect** link in the WordPress admin bar on frontend 404 pages. Selecting **Create Redirect** opens **Add New Redirect** and prefills **Source Path** with the requested 404 URL path without query parameters.
 
-The **Create Redirect** link does not appear on the root path `/`, on slash-only paths, or on protected WordPress core prefix paths (`/wp-login.php`, `/wp-admin`, `/wp-includes`).
+The **Create Redirect** link does not appear on the root path `/`, on slash-only paths, or on protected WordPress core paths (`/wp-login.php`, `/wp-admin`, `/wp-includes`).
 
 ## Limits
 
@@ -185,14 +141,13 @@ Manual Redirects has these limits:
 - **Literal `*` matching**: `%2A` decodes to `*` during matching, so you cannot match a literal asterisk character in a source path.
 - **HTTP status codes**: PressWOW Redirect supports only `301`, `302`, `307`, and `308`; `410` and custom status codes are not available.
 - **Excluded paths**: You cannot redirect the homepage root path `/` or protected WordPress core prefixes (`/wp-login.php`, `/wp-admin`, `/wp-includes`).
-- **Permissions**: Managing redirects and using the **Create Redirect** link in the WordPress admin bar on frontend 404 pages require the `manage_options` capability.
+- **Permissions**: Only administrators can manage redirects or use the **Create Redirect** link in the WordPress admin bar on frontend 404 pages.
 
 ## Related documentation
 
-Read the following pages for related tasks and technical reference:
+Read the following pages for related tasks and reference:
 
-- For a step-by-step walkthrough of creating exact and wildcard redirects, read [Set up manual redirects](../../guides/set-up-manual-redirects.md).
-- For instructions on checking `.htaccess` output and matching priority on a live site, read [Verify .htaccess sync and matching order](../../guides/verify-htaccess-and-matching-order.md).
-- For guidance on resolving redirects moved to **Review** or `/random/` warnings, read [Resolve redirect conflicts](../../guides/resolve-redirect-conflicts.md).
+- For a walkthrough of creating exact and wildcard redirects, read [Set up manual redirects](../../guides/set-up-manual-redirects.md).
+- For guidance about resolving redirects moved to **Review** or `/random/` warnings, read [Resolve redirect conflicts](../../guides/resolve-redirect-conflicts.md).
 - For automatic `301` redirects when post slugs or page parents change, read [Auto Redirects](./auto-redirects.md).
-- For Abilities API schemas, REST endpoints, meta keys, and hooks, read [Developer reference](../developer.md).
+- For server execution details, Abilities API schemas, REST endpoints, meta keys, and hooks, read [Developer reference](../developer.md).

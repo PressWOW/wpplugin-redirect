@@ -1,25 +1,25 @@
 ---
 # docs-prior-knowledge: Uses PressWOW Redirect and needs troubleshooting help or license details.
-# docs-task: Navigate to Troubleshooting (or a specific symptom) or License.
+# docs-task: Navigate to Troubleshooting or License.
 # docs-goal: Reach the right help resource quickly.
-# docs-scope: Short routing intro, cards to Troubleshooting and License, and quick links to common troubleshooting symptoms.
+# docs-scope: Short routing intro, cards linking to Troubleshooting (user-visible symptoms, zero .htaccess mentions) and License, plus a concise routing line to Guides and Reference.
 # docs-out-of-scope: Full troubleshooting steps or legal text.
 title: Help
 order: 40
 seo:
-  description: Help resources for PressWOW Redirect, including troubleshooting guides for common redirect and 404 Log issues and the MIT License.
+  description: Troubleshoot PressWOW Redirect issues in WordPress Admin and your browser, or read the MIT License and third-party notices.
 ---
 
-Find troubleshooting steps for common PressWOW Redirect problems or read the license terms.
+Find troubleshooting steps for PressWOW Redirect issues or read the license terms.
 
 ::::cards
 :::card {"title": "Troubleshooting", "href": "./troubleshooting.md"}
-Diagnose and fix `.htaccess` sync problems, redirects that do not fire, Review conflicts, `/random/` warnings, missing 404 Log entries, and Redirect Domain loops.
+Fix redirects that do not work, **Review** conflicts, `/random/` endpoint warnings, and **Source Path** save errors. You can also resolve missing **404 Log** entries, **Redirect Domain** loops, and old redirects that keep running.
 :::
 :::card {"title": "License", "href": "./license/index.md"}
 Read the MIT License for PressWOW Redirect and third-party software notices.
 :::
 ::::
 
-For task walkthroughs in WordPress Admin, open [Guides](../guides/index.md). For complete feature settings, limits, and developer APIs, open [Reference](../reference/index.md).
+Open [Guides](../guides/index.md) for WordPress Admin walkthroughs, or [Reference](../reference/index.md) for settings, limits, and developer APIs.
 

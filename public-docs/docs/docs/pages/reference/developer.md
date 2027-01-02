@@ -1,16 +1,90 @@
 ---
-# docs-prior-knowledge: WordPress developer or agent familiar with PHP, REST API, and WordPress Abilities API.
-# docs-task: Integrate with PressWOW Redirect programmatically using Abilities API, REST API, PHP hooks, constants, and public identifiers.
-# docs-goal: Call abilities and REST endpoints accurately, hook into feature deactivation or core filters safely, and configure optional PressWOW Console updates.
-# docs-scope: WordPress Abilities API (presswow-redirect category and all 4 abilities with schemas, capabilities, prerequisites, and error codes), REST API (GET /wp-json/pwredir/v1/post-search), PHP hooks (pwredir_feature_deactivated, pwredir_404_cleanup, core filter interactions, no public write API note), WP-CLI behavior note, wp-config.php constants (PWREDIR_*, optional PW_CONSOLE_USER and PW_CONSOLE_LICENSE), public identifiers (post type, taxonomy, review status, meta keys, options, 404 table columns), and uninstall cleanup summary.
+# docs-prior-knowledge: WordPress developer, server administrator, or agent familiar with PHP, Apache/Nginx, REST API, and WordPress Abilities API.
+# docs-task: Integrate with PressWOW Redirect programmatically and inspect server-level execution mechanics (Apache .htaccess rules, PHP fallback, hooks, Abilities API, REST API, constants, and database identifiers).
+# docs-goal: Call abilities and REST endpoints accurately, understand Apache .htaccess sync and PHP fallback boundaries, hook into feature deactivation or core filters safely, and configure optional PressWOW Console updates.
+# docs-scope: Server execution, Apache .htaccess generation (# BEGIN PressWOW Redirects / # END PressWOW Redirects above # BEGIN WordPress, <IfModule mod_rewrite.c>, core bypass rules, RewriteRule format and escaping, automatic sync/clear triggers), PHP fallback boundaries (#fragment targets + lower-priority rules, non-Apache/read-only .htaccess, X-Redirect-By: PressWOW Redirect header, Apache AllowEncodedSlashes %2F behavior), WordPress Abilities API (presswow-redirect category and all 4 abilities with schemas, capabilities, prerequisites, and error codes), REST API (GET /wp-json/pwredir/v1/post-search), PHP hooks (pwredir_feature_deactivated, pwredir_404_cleanup, core filter interactions including wp_enable_random_content_redirect priority 999, wp_random_base, FORCE_SSL_ADMIN / is_ssl(), _wp_old_slug cleanup, no public write API note), WP-CLI behavior note, wp-config.php constants (PWREDIR_*, optional PW_CONSOLE_USER and PW_CONSOLE_LICENSE), public identifiers (post type, taxonomy, review status, meta keys, options, 404 table columns), and uninstall cleanup summary.
 # docs-out-of-scope: Internal PHP class methods under src/, UI tutorials (link to Guides), or internal build and test tooling.
 title: Developer reference
 order: 20
 seo:
-  description: Developer reference for PressWOW Redirect covering WordPress Abilities API, REST API, PHP hooks, wp-config.php constants, and public database identifiers.
+  description: Developer reference for PressWOW Redirect covering Apache .htaccess sync, PHP fallback, Abilities API, REST API, PHP hooks, constants, and storage.
 ---
 
-PressWOW Redirect exposes read-only WordPress Abilities, a REST post-search endpoint, PHP hooks, `wp-config.php` constants, and WordPress storage identifiers. Internal PHP classes in the plugin are not part of the public API and can change between releases. When you integrate with PressWOW Redirect, treat every feature as optional. For WordPress Admin configuration and UI workflows, see the [Guides](../guides/index.md) and [Features](./features/index.md) documentation.
+PressWOW Redirect writes Apache `.htaccess` rules with a PHP fallback and exposes read-only WordPress Abilities, a REST post-search endpoint, PHP hooks, `wp-config.php` constants, and WordPress storage identifiers. Internal PHP classes in the plugin are not part of the public API and may change between releases. When you integrate with PressWOW Redirect, treat every feature as optional. For WordPress Admin configuration and UI workflows, see the [Guides](../guides/index.md) and [Features](./features/index.md) documentation.
+
+## Server execution, Apache `.htaccess`, and PHP fallback
+
+When Manual Redirects or Auto Redirects is active, PressWOW Redirect exports published redirect rules to Apache `.htaccess` and runs a matching PHP fallback inside WordPress.
+
+### Apache `.htaccess` block format
+
+PressWOW Redirect writes its rewrite rules between `# BEGIN PressWOW Redirects` and `# END PressWOW Redirects` markers in the WordPress root `.htaccess` file. The plugin places this block directly before `# BEGIN WordPress` so redirects execute before WordPress routing. If `# BEGIN WordPress` is absent, PressWOW Redirect appends the block to the end of `.htaccess`.
+
+Inside the markers, PressWOW Redirect outputs the following elements in order:
+
+1. `<IfModule mod_rewrite.c>` and `RewriteEngine On`
+2. Three core path bypass rules (`^wp-login\.php`, `^wp-admin`, and `^wp-includes` with `- [L,NC]`) so WordPress login, admin, and core asset paths never match user redirects
+3. One `RewriteRule <pattern> <target> [R=<code>,L,NC,QSA,NE]` directive for each exported redirect in rule evaluation order (exact rules first, then wildcards by descending literal character count, then ascending post ID)
+4. A closing `</IfModule>` tag
+
+PressWOW Redirect compiles exact source paths with an optional trailing slash (`^old-pricing/?$`), and compiles wildcard source paths by keeping slashes and converting `*` to `.*`. A wildcard-only source such as `/*` uses `^(?=.+).*$` so it never matches the site root `/`.
+
+The following example shows a generated `.htaccess` block with one exact redirect and one wildcard redirect. Replace `example.com` and the sample paths when comparing against your own `.htaccess` file.
+
+```apache
+# BEGIN PressWOW Redirects
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteRule ^wp-login\.php - [L,NC]
+RewriteRule ^wp-admin - [L,NC]
+RewriteRule ^wp-includes - [L,NC]
+RewriteRule ^old-pricing/?$ https://example.com/pricing/ [R=301,L,NC,QSA,NE]
+RewriteRule ^docs/.*$ https://example.com/guides/ [R=302,L,NC,QSA,NE]
+</IfModule>
+# END PressWOW Redirects
+
+# BEGIN WordPress
+```
+
+### Target normalization and escaping
+
+Before writing `.htaccess` rules or sending a PHP redirect, PressWOW Redirect normalizes local redirect targets to the Site Address (`home`) origin (`scheme://host[:port]`). Normalization applies to relative paths starting with `/` (excluding `//`) and absolute URLs whose host matches the configured `home` or `siteurl` option, including `www.` variants. Stored `_pwredir_target_url` post meta remains unchanged.
+
+When exporting a normalized target into `.htaccess`, PressWOW Redirect percent-encodes ASCII control characters (`0x00` through `0x1F` and `0x7F`), spaces, double quotes (`"`), and backslashes (`\`). It also escapes `$` as `\$` so Apache does not interpret `$1` or similar sequences as backreferences.
+
+### Automatic sync and clearing triggers
+
+PressWOW Redirect updates `.htaccess` using a single-pass, exclusively locked (`LOCK_EX`) file rewrite. If `.htaccess` does not exist yet and exportable rules exist, WordPress creates the file through `insert_with_markers()`.
+
+PressWOW Redirect synchronizes `.htaccess` automatically on these events:
+
+- Saving a `pwredir_redirect` post (excluding autosaves and revisions)
+- Trashing, restoring, or permanently deleting a `pwredir_redirect` post
+- Publishing a scheduled (`future`) `pwredir_redirect` post
+- Updating the `home` or `siteurl` WordPress option
+- Activating the first redirect feature (`manual-redirects` or `auto-redirects`)
+- Reactivating the plugin while at least one redirect feature is active
+
+PressWOW Redirect clears the rules inside `# BEGIN PressWOW Redirects` and `# END PressWOW Redirects` (leaving the empty markers in place if they already exist) on these events:
+
+- Deactivating both `manual-redirects` and `auto-redirects`
+- Deactivating or uninstalling the plugin
+- Updating or removing redirects so no exportable published redirects remain
+
+If `.htaccess` contains `# BEGIN PressWOW Redirects` without a matching `# END PressWOW Redirects`, PressWOW Redirect aborts the write without modifying the file.
+
+### PHP fallback boundaries
+
+PressWOW Redirect also registers a PHP fallback handler on `template_redirect` at priority `1` (before Trailing Segment Redirect at priority `5` and 404 Log at priority `10`). Requests execute through PHP instead of Apache in two cases:
+
+- **Targets containing `#fragment`:** The Apache `QSA` flag appends incoming query strings after `#fragment`, which breaks fragment URLs. To preserve rule evaluation order, `.htaccess` export stops at the first published rule (in priority order) whose target contains `#`. WordPress PHP serves that rule and every lower-priority rule in the same order, inserting any incoming query string before `#fragment`.
+- **Non-Apache servers or non-writable `.htaccess`:** On Nginx, Caddy, or Apache installations where `.htaccess` is not writable or `AllowOverride` disables `.htaccess` processing, WordPress PHP serves all published rules at `template_redirect` priority `1`.
+
+For every redirect served through WordPress PHP (PHP fallback rules, Trailing Segment Redirect, Attachment Redirect, and Redirect Domain), PressWOW Redirect passes `'PressWOW Redirect'` to WordPress redirect helpers and emits the `X-Redirect-By: PressWOW Redirect` HTTP response header. Redirects served directly by Apache `.htaccess` omit `X-Redirect-By`.
+
+### Apache `AllowEncodedSlashes` and `%2F`
+
+By default, Apache rejects URLs containing percent-encoded slashes (`%2F`) with `404 Not Found` before `mod_rewrite` runs unless you enable `AllowEncodedSlashes` in the Apache virtual host configuration. In the PHP fallback, PressWOW Redirect decodes request paths once with `rawurldecode()`. Matching parity for `%2F` between Apache and PHP depends on your Apache `AllowEncodedSlashes` configuration.
 
 ## WordPress Abilities API
 
@@ -71,8 +145,10 @@ Every response contains these required output properties:
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `items` | `array` of objects | Stored redirect entries. Each item contains `id` (`integer`), `source` (`string`), `target` (`string`), `code` (`integer`, defaults to `301`), `status` (`string`, `publish` or `pwredir_review`), and `auto` (`boolean`, `true` for auto-created redirects and `false` for manual redirects). Published rules appear in rule evaluation order (exact rules first, then wildcards by descending literal character count, then ascending post ID). `pwredir_review` rules appear in ascending post ID order. |
+| `items` | `array` of objects | Stored redirect entries. Each item contains `id` (`integer`), `source` (`string`), `target` (`string`), `code` (`integer`, defaults to `301`), `status` (`string`, `publish` or `pwredir_review`), and `auto` (`boolean`, `true` for auto-created redirects and `false` for manual redirects). |
 | `total` | `integer` | Count of returned items in `items` after applying `limit`. This value does not count additional matching rows omitted by `limit`. |
+
+Published rules appear in rule evaluation order (exact rules first, then wildcards by descending literal character count, then ascending post ID). `pwredir_review` rules appear in ascending post ID order.
 
 If neither `manual-redirects` nor `auto-redirects` is active at execution time, this ability returns a `WP_Error` with code `pwredir_feature_inactive` (HTTP `400`).
 
@@ -117,7 +193,7 @@ Each response includes these required output properties:
 | Property | Type | Description |
 | --- | --- | --- |
 | `items` | `array` of objects | Logged 404 entries for the requested page. Each item contains `id` (`integer`), `url` (`string`), `referrer` (`string`), `user_agent` (`string`), and `created_at` (`string`). |
-| `total` | `integer` | Total number of rows stored across all pages in the 404 log table. Unlike `presswow-redirect/list-redirects`, this count reflects the full table rather than the current page slice. |
+| `total` | `integer` | Total number of rows stored across all pages in the 404 log table. Unlike `presswow-redirect/list-redirects`, this value counts all rows in the table rather than only the current page. |
 
 If `404-log` is not active at execution time, this ability returns a `WP_Error` with code `pwredir_feature_inactive` (HTTP `400`).
 
@@ -157,6 +233,13 @@ The endpoint accepts these query parameters:
 | `q` | `string` | Yes | Minimum 2 characters after trimming | Search term sanitized with `sanitize_text_field()`. Matches published posts across all public post types ordered by relevance descending. |
 | `per_page` | `integer` | No | `1` to `20`; default `10` | Maximum number of results to return. |
 
+The following command queries the endpoint using a WordPress Application Password. Replace `example.com` with your site host, set `WP_USER` and `WP_APP_PASSWORD` in your shell environment, and replace `pricing` with your search term.
+
+```bash
+curl -sS -u "$WP_USER:$WP_APP_PASSWORD" \
+  "https://example.com/wp-json/pwredir/v1/post-search?q=pricing&per_page=5"
+```
+
 A `200 OK` response returns a JSON array of matching posts:
 
 ```json
@@ -182,9 +265,9 @@ The endpoint returns the following HTTP error status codes:
 - `400 Bad Request`: `q` is missing or shorter than 2 trimmed characters, or `per_page` is outside `1` to `20`.
 - `401 Unauthorized` or `403 Forbidden`: The request is unauthenticated or the authenticated user lacks `manage_options`.
 
-## PHP hooks and extensibility
+## PHP hooks and WordPress core integration
 
-PressWOW Redirect provides one custom action hook, one scheduled WP-Cron hook, and documented interactions with WordPress core filters.
+PressWOW Redirect provides one custom action hook and one scheduled WP-Cron hook, and interacts with WordPress core filters, options, and post meta.
 
 **Caution:** PressWOW Redirect does not provide a public PHP write API for creating or updating redirects. Direct database writes to `pwredir_redirect` posts or their meta keys bypass source validation, protected-path checks, conflict review, and `.htaccess` synchronization.
 
@@ -212,21 +295,43 @@ add_action(
 
 ### `pwredir_404_cleanup` scheduled hook
 
-When **404 Log** is active, PressWOW Redirect schedules the `pwredir_404_cleanup` WP-Cron event on a `daily` recurrence. Each run reads `pwredir_404_log_retention_days` from `pwredir_feature_404_log_settings` (default `30`) and deletes rows older than that number of days from the 404 log table. When you set retention to `0`, the hook deletes no rows.
+When 404 Log is active, PressWOW Redirect schedules the `pwredir_404_cleanup` WP-Cron event on a `daily` recurrence. Each run reads `pwredir_404_log_retention_days` from `pwredir_feature_404_log_settings` (default `30`) and deletes rows older than that number of days from the 404 log table. When you set retention to `0`, the hook deletes no rows.
 
 Deactivating `404-log` or deactivating or uninstalling the plugin clears `pwredir_404_cleanup` automatically.
 
-### WordPress core filters
+### WordPress core filters and random redirect base
 
 When active, individual features hook into or read these WordPress core filters:
 
 | Core filter | Feature | Behavior |
 | --- | --- | --- |
-| `wp_enable_random_content_redirect` | **Disable Random Redirect** | Hooks `__return_false` at priority `999` to disable the WordPress 7.2 `/random/` endpoint. |
-| `redirect_canonical` | **Attachment Redirect**, **Redirect Domain** | **Attachment Redirect** hooks at priority `10` and returns `false` on attachment pages (`is_attachment()`) to suppress core canonical attachment redirects. **Redirect Domain** hooks at `PHP_INT_MAX` to normalize canonical redirect URLs to the configured Site Address origin. |
-| `wp_redirect` | **Redirect Domain** | Hooks at `PHP_INT_MAX` to normalize outgoing local redirect URLs to the configured Site Address origin. |
-| `admin_url` | **404 Log** | Calls `admin_url()` so filters on the admin URL apply when excluding 404s whose `HTTP_REFERER` matches the same site’s WordPress Admin path, including subdirectory installs. |
-| `secure_auth_redirect`, `auth_redirect_scheme` | **Redirect Domain** | Evaluates both filters alongside `force_ssl_admin()` and user `use_ssl` preferences so admin and login HTTPS policy takes precedence over an `http://` Site Address. |
+| `wp_enable_random_content_redirect` | Disable Random Redirect | Hooks `__return_false` at priority `999` to disable the WordPress 7.2 `/random/` endpoint. Toggling the feature or activating or deactivating the plugin flushes rewrite rules automatically. |
+| `redirect_canonical` | Attachment Redirect, Redirect Domain | Attachment Redirect hooks at priority `10` and returns `false` on attachment pages (`is_attachment()`) to suppress core canonical attachment redirects. Redirect Domain hooks at `PHP_INT_MAX` to normalize canonical redirect URLs to the configured Site Address origin. |
+| `wp_redirect` | Redirect Domain | Hooks at `PHP_INT_MAX` to normalize outgoing local redirect URLs to the configured Site Address origin. |
+| `admin_url` | 404 Log | Calls `admin_url()` so filters on the admin URL apply when excluding 404 entries whose `HTTP_REFERER` matches the same site’s WordPress Admin path, including subdirectory installs. |
+| `secure_auth_redirect`, `auth_redirect_scheme` | Redirect Domain | Evaluates both filters alongside `force_ssl_admin()` and user `use_ssl` preferences so admin and login HTTPS policy takes precedence over an `http://` Site Address. |
+
+Conflict checks and `presswow-redirect/test-url` call `wp_is_random_content_redirect_enabled()` to detect whether WordPress core random redirects are active. To determine the active endpoint path, PressWOW Redirect reads the `wp_random_base` option first, then falls back to `$wp_rewrite->get_random_base()`, and finally defaults to `/random/`.
+
+### Auto Redirects `_wp_old_slug` cleanup
+
+When an auto-created redirect (`_pwredir_auto_created` is `'1'`) is trashed (`wp_trash_post`), permanently deleted (`before_delete_post`), or moved to `pwredir_review` (`transition_post_status`), Auto Redirects prunes matching `_wp_old_slug` post meta so WordPress core does not continue redirecting the old slug.
+
+PressWOW Redirect extracts the final path segment from `_pwredir_source_path` and removes matching `_wp_old_slug` values from two places:
+
+- The original post recorded in `_pwredir_source_post_id` (when stored)
+- Any other post with that `_wp_old_slug` value whose current permalink path matches `_pwredir_target_url` (or any post with that `_wp_old_slug` value when `_pwredir_target_url` has no path)
+
+### Redirect Domain HTTPS policy and reverse proxies
+
+Redirect Domain checks incoming requests at priority `PHP_INT_MAX` on `template_redirect`, `admin_init`, `login_init`, `rest_api_init` (when `REST_REQUEST` is `true`), and `wp_loaded`. On `wp_loaded`, it handles direct WordPress endpoints (such as `xmlrpc.php`, `admin-ajax.php`, `admin-post.php`, and `wp-comments-post.php`) and non-SSL requests when WordPress requires admin SSL.
+
+Protocol detection relies solely on the WordPress `is_ssl()` function. Redirect Domain does not read raw `X-Forwarded-Proto` or `X-Forwarded-Host` headers directly. Behind a reverse proxy or CDN that terminates TLS, configure `wp-config.php` or the web server so `is_ssl()` returns `true` for HTTPS requests; otherwise, an `https://` Site Address causes a redirect loop.
+
+When the Site Address (`home`) uses `http://`, WordPress admin and login HTTPS policy still takes precedence over downgrading to HTTP:
+
+- On `wp-login.php`, `force_ssl_admin()` (controlled by the `FORCE_SSL_ADMIN` constant) forces `https://`.
+- Inside WordPress Admin (`is_admin()`), the `secure_auth_redirect` filter (evaluating `is_ssl() || force_ssl_admin()`), the `auth_redirect_scheme` filter, and the authenticated user’s `use_ssl` user option force `https://`.
 
 ## WP-CLI
 
@@ -234,14 +339,14 @@ PressWOW Redirect does not register custom WP-CLI commands.
 
 Two features interact with core WP-CLI commands:
 
-- **Auto Redirects** tracks permalink changes on published, publicly viewable posts saved through WP-CLI (such as `wp post update`), creating a `301` redirect and updating existing redirect chains.
-- **Redirect Domain** skips WP-CLI requests (`WP_CLI` defined and truthy) so command-line operations do not trigger HTTP redirects.
+- Auto Redirects tracks permalink changes on published, publicly viewable posts saved through WP-CLI (such as `wp post update`), creating a `301` redirect and updating existing redirect chains.
+- Redirect Domain skips WP-CLI requests (`WP_CLI` defined and truthy) so command-line operations do not trigger HTTP redirects.
 
 ## `wp-config.php` constants
 
 PressWOW Redirect defines five plugin constants during bootstrap and reads two optional constants from `wp-config.php` for PressWOW Console updates.
 
-Check `defined( 'PWREDIR_VERSION' )` before reading any `PWREDIR_*` constant from third-party code. PressWOW Redirect defines these plugin constants:
+Before reading any `PWREDIR_*` constant from third-party code, check `defined( 'PWREDIR_VERSION' )`. PressWOW Redirect defines these plugin constants:
 
 | Constant | Type | Purpose |
 | --- | --- | --- |
@@ -292,7 +397,7 @@ Each `pwredir_redirect` post stores its rule data in the following post meta key
 | `_pwredir_source_path` | `string` | Relative source path starting with `/`. May contain `*` wildcards. |
 | `_pwredir_target_url` | `string` | Relative path or absolute HTTP(S) target URL. |
 | `_pwredir_http_code` | `integer` | HTTP status code (`301`, `302`, `307`, or `308`). Empty or unset values default to `301`. |
-| `_pwredir_auto_created` | `string` | `'1'` when created by **Auto Redirects**; `'0'` for manual redirects. |
+| `_pwredir_auto_created` | `string` | `'1'` for redirects created by Auto Redirects; `'0'` or unset for manual redirects. |
 | `_pwredir_source_post_id` | `integer` | Post ID of the published post whose permalink change triggered an auto-created redirect. Stored only when greater than `0`. |
 
 ### WordPress options
@@ -311,7 +416,7 @@ Two features define settings keys under `pwredir_feature_{slug}_settings`:
 
 ### 404 log database table
 
-When **404 Log** is active, PressWOW Redirect creates and maintains `{$wpdb->prefix}pwredir_404_log`. The table does not store visitor IP addresses and contains these columns:
+When 404 Log is active, PressWOW Redirect creates and maintains `{$wpdb->prefix}pwredir_404_log`. The table does not store visitor IP addresses and contains these columns:
 
 | Column | SQL type | Description |
 | --- | --- | --- |
@@ -323,4 +428,4 @@ When **404 Log** is active, PressWOW Redirect creates and maintains `{$wpdb->pre
 
 ### Uninstall behavior
 
-Deleting PressWOW Redirect through WordPress Admin removes all `pwredir_redirect` posts, `pwredir_category` terms, plugin options and transients, the `{$wpdb->prefix}pwredir_404_log` table, and the scheduled `pwredir_404_cleanup` cron event, then flushes rewrite rules. It also clears the rules inside the `# BEGIN PressWOW Redirects` block in `.htaccess`, leaving the empty markers in place. On WordPress Multisite, uninstall cleanup runs across every site in the network. For guidance about diagnosing runtime issues before uninstalling, see [Troubleshooting](../help/troubleshooting.md).
+Deleting PressWOW Redirect through WordPress Admin removes all `pwredir_redirect` posts, `pwredir_category` terms, plugin options and transients, the `{$wpdb->prefix}pwredir_404_log` table, and the scheduled `pwredir_404_cleanup` cron event, then flushes rewrite rules. It also clears the rules inside the `# BEGIN PressWOW Redirects` block in `.htaccess`, leaving the empty markers in place. On WordPress Multisite, uninstall cleanup runs across every site in the network. To diagnose runtime issues before uninstalling, see [Troubleshooting](../help/troubleshooting.md).
