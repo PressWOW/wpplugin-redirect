@@ -156,9 +156,10 @@ final class Log404IntegrationTest extends Redirect_Test_Case {
 		self::assertSame( 'url', $list_table->get_primary_column() );
 
 		$row_html = $list_table->column_url( $this->table->get_entries( page: 1, per_page: 1 )['items'][0] );
+		self::assertStringContainsString( '<code>/missing-from-log/?q=one two</code>', $row_html );
 		self::assertSame( 1, preg_match( '/href="([^"]+)"/', $row_html, $matches ) );
 		parse_str( (string) wp_parse_url( html_entity_decode( $matches[1], ENT_QUOTES ), PHP_URL_QUERY ), $query );
-		self::assertSame( '/missing-from-log/?q=one two', $query['source_path'] ?? null );
+		self::assertSame( '/missing-from-log/', $query['source_path'] ?? null );
 
 		$orig = array( get_option( 'timezone_string' ), get_option( 'date_format' ), get_option( 'time_format' ) );
 		try {
@@ -204,6 +205,55 @@ final class Log404IntegrationTest extends Redirect_Test_Case {
 		self::assertSame( 5, $deleted );
 		self::assertSame( 1, $delete_queries );
 		self::assertSame( 0, $this->table->get_total_count() );
+	}
+
+	public function test_list_table_create_redirect_action_strips_query_and_skips_unredirectable_paths(): void {
+		require_once ABSPATH . 'wp-admin/includes/class-wp-list-table.php';
+
+		$list_table = new Log_404_WP_List_Table( $this->table );
+
+		foreach (
+			array(
+				'/archived-announcement/?utm_source=partner' => '/archived-announcement/',
+				'/safe/wp-admin/?ref=1'                      => '/safe/wp-admin/',
+			) as $logged_url => $expected_source
+		) {
+			$row_html = $list_table->column_url(
+				(object) array(
+					'id'  => 10,
+					'url' => $logged_url,
+				)
+			);
+			self::assertStringContainsString( '<code>' . esc_html( $logged_url ) . '</code>', $row_html );
+			self::assertSame( 1, preg_match( '/class=["\']create_redirect["\']><a href="([^"]+)"/', $row_html, $matches ) );
+			parse_str( (string) wp_parse_url( html_entity_decode( $matches[1], ENT_QUOTES ), PHP_URL_QUERY ), $query );
+			self::assertSame( $expected_source, $query['source_path'] ?? null );
+		}
+
+		foreach (
+			array(
+				'',
+				'/',
+				'/?p=999999',
+				'///?foo=bar',
+				'/%2F',
+				'/wp-admin-guide/?ref=1',
+				'/WP-ADMIN/missing?x=1',
+				'/wp-includes/missing.js',
+				'/wp-login.php?action=lost',
+				'/wp%2Dlogin.php',
+			) as $unredirectable_url
+		) {
+			$row_html = $list_table->column_url(
+				(object) array(
+					'id'  => 11,
+					'url' => $unredirectable_url,
+				)
+			);
+			self::assertStringNotContainsString( 'create_redirect', $row_html, $unredirectable_url );
+			self::assertStringNotContainsString( 'post-new.php', $row_html, $unredirectable_url );
+			self::assertStringContainsString( 'pwredir_delete_404=11', $row_html, $unredirectable_url );
+		}
 	}
 
 	public function test_list_page_handle_actions_enforces_capability_nonce_and_core_bulk_actions(): void {

@@ -12,9 +12,10 @@ namespace PressWOW\Redirect\Tests;
 // Test requests deliberately override endpoint globals and trap unsafe redirects.
 // phpcs:disable WordPress.WP.GlobalVariablesOverride.Prohibited, WordPress.Security.SafeRedirect.wp_redirect_wp_redirect
 
-use PressWOW\Redirect\Features\ManualRedirects\Feature as Manual_Feature;
 use PressWOW\Redirect\Features\RedirectDomain\Feature;
+use PressWOW\Redirect\Services\Htaccess_Manager;
 use PressWOW\Redirect\Services\Redirect_Query;
+use PressWOW\Redirect\Services\Redirect_Runtime;
 use PressWOW\Redirect\Tests\Support\Redirect_Test_Case;
 
 final class RedirectDomainTest extends Redirect_Test_Case {
@@ -126,9 +127,9 @@ final class RedirectDomainTest extends Redirect_Test_Case {
 	}
 
 	public function test_manual_and_canonical_redirects_combine_and_handle_non_strings(): void {
-		$manual = new Manual_Feature();
-		add_action( 'template_redirect', array( $manual, 'match_request' ), 1 );
-		$query = new Redirect_Query();
+		$query   = new Redirect_Query();
+		$runtime = new Redirect_Runtime( $query, new Htaccess_Manager( $query ) );
+		add_action( 'template_redirect', array( $runtime, 'match_request' ), 1 );
 		self::assertIsInt( $query->create_redirect( '/old/', '/new/', 301 ) );
 		self::assertIsInt( $query->create_redirect( '/ext/', 'https://alias.example.org/new/', 302 ) );
 
@@ -139,7 +140,7 @@ final class RedirectDomainTest extends Redirect_Test_Case {
 			$this->request( 'alias.example.org', false, '/ext/' );
 			self::assertSame( array( 'location' => 'https://alias.example.org/new/', 'status' => 302 ), $this->run_trapped_redirect( static fn () => do_action( 'template_redirect' ) ) );
 		} finally {
-			remove_action( 'template_redirect', array( $manual, 'match_request' ), 1 );
+			remove_action( 'template_redirect', array( $runtime, 'match_request' ), 1 );
 		}
 
 		$this->request( 'alias.example.org:8080', false, '/missing/?a=1&a=2&raw=%2F+value' );

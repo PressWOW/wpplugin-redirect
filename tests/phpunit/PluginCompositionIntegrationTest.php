@@ -12,6 +12,9 @@ namespace PressWOW\Redirect\Tests;
 use PressWOW\Redirect\Admin\Feature_List_Page;
 use PressWOW\Redirect\Admin\Feature_Manager;
 use PressWOW\Redirect\Plugin;
+use PressWOW\Redirect\Services\Htaccess_Manager;
+use PressWOW\Redirect\Services\Redirect_Query;
+use PressWOW\Redirect\Services\Redirect_Runtime;
 use PressWOW\Redirect\Tests\Support\Redirect_Test_Case;
 use WP_REST_Server;
 
@@ -53,6 +56,58 @@ final class PluginCompositionIntegrationTest extends Redirect_Test_Case {
 		pwredir_deactivate();
 
 		self::assertFalse( wp_next_scheduled( 'pwredir_404_cleanup' ) );
+	}
+
+	public function test_deactivating_404_log_feature_unschedules_cleanup_cron(): void {
+		update_option( 'pwredir_active_features', array( '404-log' ), true );
+		wp_clear_scheduled_hook( 'pwredir_404_cleanup' );
+		wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'pwredir_404_cleanup' );
+		self::assertNotFalse( wp_next_scheduled( 'pwredir_404_cleanup' ) );
+
+		( new Feature_Manager() )->deactivate( '404-log' );
+
+		self::assertFalse( wp_next_scheduled( 'pwredir_404_cleanup' ) );
+	}
+
+	public function test_redirect_feature_toggles_sync_and_clear_htaccess(): void {
+		$htaccess = wp_tempnam( 'pwredir-toggle-sync' );
+		self::assertIsString( $htaccess );
+
+		$query   = new Redirect_Query();
+		$manager = new Htaccess_Manager( $query, null, $htaccess );
+		$runtime = new Redirect_Runtime( $query, $manager );
+
+		try {
+			file_put_contents( $htaccess, "# BEGIN WordPress\n# END WordPress\n" );
+			self::assertIsInt( $query->create_redirect( '/toggle-rule', '/target/', 301 ) );
+
+			// Activating auto-redirects alone syncs published redirects.
+			$runtime->sync_htaccess_on_feature_toggle( array(), array( 'auto-redirects' ) );
+			self::assertStringContainsString( 'RewriteRule ^toggle\-rule/?$', (string) file_get_contents( $htaccess ) );
+
+			// Adding manual-redirects keeps rules active.
+			$runtime->sync_htaccess_on_feature_toggle( array( 'auto-redirects' ), array( 'auto-redirects', 'manual-redirects' ) );
+			self::assertStringContainsString( 'RewriteRule ^toggle\-rule/?$', (string) file_get_contents( $htaccess ) );
+
+			// Deactivating auto-redirects while manual-redirects stays active keeps rules.
+			$runtime->sync_htaccess_on_feature_toggle( array( 'auto-redirects', 'manual-redirects' ), array( 'manual-redirects' ) );
+			self::assertStringContainsString( 'RewriteRule ^toggle\-rule/?$', (string) file_get_contents( $htaccess ) );
+
+			// Deactivating the last redirect feature (manual-redirects) clears rules.
+			$runtime->sync_htaccess_on_feature_toggle( array( 'manual-redirects' ), array() );
+			self::assertStringNotContainsString( 'RewriteRule ^toggle\-rule/?$', (string) file_get_contents( $htaccess ) );
+
+			// Re-activating manual-redirects syncs rules, then deactivating auto-redirects alone clears them.
+			$runtime->sync_htaccess_on_feature_toggle( array(), array( 'manual-redirects' ) );
+			self::assertStringContainsString( 'RewriteRule ^toggle\-rule/?$', (string) file_get_contents( $htaccess ) );
+
+			$runtime->sync_htaccess_on_feature_toggle( array( 'auto-redirects' ), array( '404-log' ) );
+			self::assertStringNotContainsString( 'RewriteRule ^toggle\-rule/?$', (string) file_get_contents( $htaccess ) );
+		} finally {
+			if ( file_exists( $htaccess ) ) {
+				unlink( $htaccess );
+			}
+		}
 	}
 
 	public function test_feature_list_actions_enforce_capability_before_nonce_and_guard_superglobals(): void {

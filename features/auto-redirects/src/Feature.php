@@ -10,17 +10,16 @@ declare( strict_types=1 );
 namespace PressWOW\Redirect\Features\AutoRedirects;
 
 use PressWOW\Redirect\Admin\Feature_Settings;
+use PressWOW\Redirect\Contracts\Admin_Feature_Interface;
 use PressWOW\Redirect\Contracts\Feature_Interface;
 use PressWOW\Redirect\Plugin;
-use PressWOW\Redirect\PostTypes\Redirect_Post_Type;
 use PressWOW\Redirect\Services\Htaccess_Manager;
 use PressWOW\Redirect\Services\Redirect_Query;
-use PressWOW\Redirect\Taxonomies\Redirect_Category_Taxonomy;
 
 /**
  * Auto Redirects feature implementation.
  */
-class Feature implements Feature_Interface {
+class Feature implements Feature_Interface, Admin_Feature_Interface {
 
 	private const DEFAULT_TERM_NAME = 'Auto Redirect';
 	private const DEFAULT_TERM_SLUG = 'auto-redirect';
@@ -50,7 +49,6 @@ class Feature implements Feature_Interface {
 	}
 
 	public function register_hooks(): void {
-		add_action( 'init', array( $this, 'ensure_post_type' ) );
 		add_action( 'pre_post_update', array( $this, 'capture_old_permalink' ), 10, 2 );
 		add_action( 'post_updated', array( $this, 'maybe_create_redirect' ), 10, 3 );
 		add_action( 'wp_trash_post', array( $this, 'prune_old_slug_for_redirect' ) );
@@ -58,11 +56,16 @@ class Feature implements Feature_Interface {
 		add_action( 'transition_post_status', array( $this, 'prune_old_slug_on_review' ), 10, 3 );
 	}
 
-	public function ensure_post_type(): void {
-		if ( ! post_type_exists( Redirect_Query::POST_TYPE ) ) {
-			( new Redirect_Category_Taxonomy() )->register();
-			( new Redirect_Post_Type() )->register();
+	public function register_admin_hooks(): void {
+		add_action( 'admin_init', array( $this, 'maybe_ensure_default_term' ) );
+	}
+
+	public function maybe_ensure_default_term(): void {
+		if ( Feature_Settings::has_value( self::SETTINGS_OPTION, self::CATEGORY_FIELD ) || ! taxonomy_exists( Redirect_Query::TAXONOMY ) ) {
+			return;
 		}
+
+		$this->ensure_default_term();
 	}
 
 	public function ensure_default_term(): void {
@@ -84,9 +87,8 @@ class Feature implements Feature_Interface {
 	}
 
 	private function get_category_id(): int {
-		$term_id = Feature_Settings::get_int( self::SETTINGS_OPTION, self::CATEGORY_FIELD );
-		if ( $term_id > 0 ) {
-			return $term_id;
+		if ( Feature_Settings::has_value( self::SETTINGS_OPTION, self::CATEGORY_FIELD ) ) {
+			return max( 0, Feature_Settings::get_int( self::SETTINGS_OPTION, self::CATEGORY_FIELD ) );
 		}
 
 		$term = get_term_by( 'slug', self::DEFAULT_TERM_SLUG, Redirect_Query::TAXONOMY );

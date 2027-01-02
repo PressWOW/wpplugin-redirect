@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin UI controller for the Manual Redirects CPT screen.
+ * Admin UI controller for the Redirects CPT screen.
  *
  * @package PressWOW\Redirect\Admin
  */

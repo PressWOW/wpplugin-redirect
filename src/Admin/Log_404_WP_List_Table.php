@@ -114,19 +114,14 @@ class Log_404_WP_List_Table extends \WP_List_Table {
 		$actions = array();
 
 		if ( post_type_exists( Redirect_Query::POST_TYPE ) ) {
-			$create_url = add_query_arg(
-				array(
-					'post_type'   => Redirect_Query::POST_TYPE,
-					'source_path' => $item->url,
-				),
-				admin_url( 'post-new.php' )
-			);
-
-			$actions['create_redirect'] = sprintf(
-				'<a href="%s">%s</a>',
-				esc_url( $create_url ),
-				esc_html__( 'Create Redirect', 'presswow-redirect' )
-			);
+			$create_url = Redirect_Query::create_redirect_url( (string) $item->url );
+			if ( null !== $create_url ) {
+				$actions['create_redirect'] = sprintf(
+					'<a href="%s">%s</a>',
+					esc_url( $create_url ),
+					esc_html__( 'Create Redirect', 'presswow-redirect' )
+				);
+			}
 		}
 
 		$delete_url = wp_nonce_url(

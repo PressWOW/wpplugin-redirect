@@ -9,18 +9,19 @@ declare( strict_types=1 );
 
 namespace PressWOW\Redirect\Tests;
 
-use PressWOW\Redirect\Features\ManualRedirects\Feature;
 use PressWOW\Redirect\Services\Htaccess_Manager;
 use PressWOW\Redirect\Services\Redirect_Query;
+use PressWOW\Redirect\Services\Redirect_Runtime;
 use PressWOW\Redirect\Tests\Support\Redirect_Test_Case;
 
 final class ManualRedirectWildcardIntegrationTest extends Redirect_Test_Case {
 
-	private Feature $feature;
+	private Redirect_Runtime $runtime;
 
 	public function set_up(): void {
 		parent::set_up();
-		$this->feature = new Feature();
+		$query         = new Redirect_Query();
+		$this->runtime = new Redirect_Runtime( $query, new Htaccess_Manager( $query ) );
 	}
 
 	/**
@@ -40,7 +41,7 @@ final class ManualRedirectWildcardIntegrationTest extends Redirect_Test_Case {
 		}
 
 		$_SERVER['REQUEST_URI'] = $request_uri;
-		$captured               = $this->run_trapped_redirect( array( $this->feature, 'match_request' ) );
+		$captured               = $this->run_trapped_redirect( array( $this->runtime, 'match_request' ) );
 
 		if ( null === $expected_path ) {
 			self::assertNull( $captured );
@@ -83,21 +84,51 @@ final class ManualRedirectWildcardIntegrationTest extends Redirect_Test_Case {
 		$before = $wpdb->num_queries;
 		foreach ( array( '/', '/?utm_source=test' ) as $uri ) {
 			$_SERVER['REQUEST_URI'] = $uri;
-			self::assertNull( $this->run_trapped_redirect( array( $this->feature, 'match_request' ) ) );
+			self::assertNull( $this->run_trapped_redirect( array( $this->runtime, 'match_request' ) ) );
 		}
 		self::assertSame( 0, $wpdb->num_queries - $before );
 
 		$_SERVER['REQUEST_URI'] = '/legacy-abs';
-		self::assertSame( home_url( '/catchall/' ), $this->run_trapped_redirect( array( $this->feature, 'match_request' ) )['location'] ?? null );
+		self::assertSame( home_url( '/catchall/' ), $this->run_trapped_redirect( array( $this->runtime, 'match_request' ) )['location'] ?? null );
+	}
+
+	public function test_runtime_registers_shared_hooks_for_auto_redirects_alone_and_skips_when_both_inactive(): void {
+		$query    = new Redirect_Query();
+		$htaccess = new Htaccess_Manager( $query );
+
+		update_option( 'pwredir_active_features', array( '404-log' ), false );
+		$inactive = new Redirect_Runtime( $query, $htaccess );
+		$inactive->register_hooks();
+		self::assertFalse( has_action( 'template_redirect', array( $inactive, 'match_request' ) ) );
+		self::assertFalse( has_action( 'trashed_post', array( $inactive, 'sync_htaccess_on_status_change' ) ) );
+
+		update_option( 'pwredir_active_features', array( 'auto-redirects' ), false );
+		$previous_screen = $GLOBALS['current_screen'] ?? null;
+		set_current_screen( 'edit-' . Redirect_Query::POST_TYPE );
+		$auto_only = new Redirect_Runtime( $query, $htaccess );
+
+		try {
+			$auto_only->register_hooks();
+			self::assertSame( 1, has_action( 'template_redirect', array( $auto_only, 'match_request' ) ) );
+			self::assertNotFalse( has_action( 'trashed_post', array( $auto_only, 'sync_htaccess_on_status_change' ) ) );
+			self::assertNotFalse( has_action( 'deleted_post_' . Redirect_Query::POST_TYPE, array( $auto_only, 'sync_htaccess_on_deleted_redirect' ) ) );
+			self::assertNotFalse( has_action( 'update_option_home', array( $htaccess, 'sync' ) ) );
+			self::assertNotFalse( has_filter( 'manage_' . Redirect_Query::POST_TYPE . '_posts_columns' ) );
+			self::assertNotFalse( has_action( 'add_meta_boxes' ) );
+		} finally {
+			$GLOBALS['current_screen'] = $previous_screen;
+			$this->unhook_runtime( $auto_only, $htaccess );
+		}
 	}
 
 	public function test_save_scheduled_publish_trash_untrash_and_delete_hooks_sync_htaccess(): void {
 		$htaccess = wp_tempnam( 'pwredir-manual-sync' );
 		self::assertIsString( $htaccess );
 
+		update_option( 'pwredir_active_features', array( 'auto-redirects' ), false );
 		$query    = new Redirect_Query();
 		$manager  = new Htaccess_Manager( $query, null, $htaccess );
-		$injected = new Feature( $query, null, $manager );
+		$injected = new Redirect_Runtime( $query, $manager );
 		$injected->register_hooks();
 
 		try {
@@ -135,18 +166,21 @@ final class ManualRedirectWildcardIntegrationTest extends Redirect_Test_Case {
 			wp_delete_post( $post_id, true );
 			self::assertStringNotContainsString( 'RewriteRule ^to\-delete/?$', (string) file_get_contents( $htaccess ) );
 		} finally {
-			remove_action( 'template_redirect', array( $injected, 'match_request' ), 1 );
-			remove_action( 'admin_bar_menu', array( $injected, 'add_404_toolbar_node' ), 100 );
-			remove_action( 'save_post_' . Redirect_Query::POST_TYPE, array( $injected, 'sync_htaccess' ), 20 );
-			remove_action( 'deleted_post_' . Redirect_Query::POST_TYPE, array( $injected, 'sync_htaccess_on_deleted_redirect' ), 10 );
-			remove_action( 'trashed_post', array( $injected, 'sync_htaccess_on_status_change' ) );
-			remove_action( 'untrashed_post', array( $injected, 'sync_htaccess_on_status_change' ) );
-			remove_action( 'transition_post_status', array( $injected, 'sync_htaccess_on_scheduled_publish' ), 10 );
-			remove_action( 'update_option_home', array( $manager, 'sync' ) );
-			remove_action( 'update_option_siteurl', array( $manager, 'sync' ) );
+			$this->unhook_runtime( $injected, $manager );
 			if ( file_exists( $htaccess ) ) {
 				unlink( $htaccess );
 			}
 		}
+	}
+
+	private function unhook_runtime( Redirect_Runtime $runtime, Htaccess_Manager $manager ): void {
+		remove_action( 'template_redirect', array( $runtime, 'match_request' ), 1 );
+		remove_action( 'save_post_' . Redirect_Query::POST_TYPE, array( $runtime, 'sync_htaccess' ), 20 );
+		remove_action( 'deleted_post_' . Redirect_Query::POST_TYPE, array( $runtime, 'sync_htaccess_on_deleted_redirect' ), 10 );
+		remove_action( 'trashed_post', array( $runtime, 'sync_htaccess_on_status_change' ) );
+		remove_action( 'untrashed_post', array( $runtime, 'sync_htaccess_on_status_change' ) );
+		remove_action( 'transition_post_status', array( $runtime, 'sync_htaccess_on_scheduled_publish' ), 10 );
+		remove_action( 'update_option_home', array( $manager, 'sync' ) );
+		remove_action( 'update_option_siteurl', array( $manager, 'sync' ) );
 	}
 }

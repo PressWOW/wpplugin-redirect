@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace PressWOW\Redirect\Tests;
 
+use PressWOW\Redirect\Admin\Feature_Settings;
 use PressWOW\Redirect\Features\AutoRedirects\Feature as AutoRedirectFeature;
 use PressWOW\Redirect\Services\Htaccess_Manager;
 use PressWOW\Redirect\Services\Redirect_Query;
@@ -22,7 +23,6 @@ final class AutoRedirectIntegrationTest extends Redirect_Test_Case {
 
 		$this->feature = new AutoRedirectFeature();
 		$this->feature->register_hooks();
-		$this->feature->ensure_post_type();
 	}
 
 	public function tear_down(): void {
@@ -66,10 +66,15 @@ final class AutoRedirectIntegrationTest extends Redirect_Test_Case {
 		if ( $term instanceof \WP_Term ) {
 			wp_delete_term( $term->term_id, Redirect_Query::TAXONOMY );
 		}
+		delete_option( 'pwredir_feature_auto_redirects_settings' );
+
+		// Frontend boot registers only register_hooks() and must not create the default term.
 		$previous_screen           = $GLOBALS['current_screen'] ?? null;
 		$GLOBALS['current_screen'] = null;
-		$this->feature->ensure_post_type();
+		$frontend_feature          = new AutoRedirectFeature();
+		$frontend_feature->register_hooks();
 		$GLOBALS['current_screen'] = $previous_screen;
+		$this->unhook_feature( $frontend_feature );
 		self::assertFalse( get_term_by( 'slug', 'auto-redirect', Redirect_Query::TAXONOMY ) );
 
 		$first_parent  = self::factory()->post->create( array( 'post_name' => 'first-parent', 'post_status' => 'publish', 'post_type' => 'page' ) );
@@ -84,6 +89,59 @@ final class AutoRedirectIntegrationTest extends Redirect_Test_Case {
 		self::assertCount( 1, $redirects );
 		self::assertSame( '/first-parent/child-page/', get_post_meta( $redirects[0]->ID, Redirect_Query::META_SOURCE, true ) );
 		self::assertSame( '/second-parent/child-page/', get_post_meta( $redirects[0]->ID, Redirect_Query::META_TARGET, true ) );
+	}
+
+	public function test_admin_hooks_ensure_default_term_once_without_overwriting_saved_setting(): void {
+		$term = get_term_by( 'slug', 'auto-redirect', Redirect_Query::TAXONOMY );
+		if ( $term instanceof \WP_Term ) {
+			wp_delete_term( $term->term_id, Redirect_Query::TAXONOMY );
+		}
+		delete_option( 'pwredir_feature_auto_redirects_settings' );
+
+		$this->feature->register_admin_hooks();
+		self::assertNotFalse( has_action( 'admin_init', array( $this->feature, 'maybe_ensure_default_term' ) ) );
+
+		$this->feature->maybe_ensure_default_term();
+
+		$created = get_term_by( 'slug', 'auto-redirect', Redirect_Query::TAXONOMY );
+		self::assertInstanceOf( \WP_Term::class, $created );
+		self::assertSame( $created->term_id, Feature_Settings::get_int( 'pwredir_feature_auto_redirects_settings', 'pwredir_auto_redirect_category' ) );
+
+		// Once a user explicitly saves None (0) and removes the term, admin_init must not recreate it.
+		Feature_Settings::set_value( 'pwredir_feature_auto_redirects_settings', 'pwredir_auto_redirect_category', 0 );
+		wp_delete_term( $created->term_id, Redirect_Query::TAXONOMY );
+		$this->feature->maybe_ensure_default_term();
+
+		self::assertFalse( get_term_by( 'slug', 'auto-redirect', Redirect_Query::TAXONOMY ) );
+		self::assertSame( 0, Feature_Settings::get_int( 'pwredir_feature_auto_redirects_settings', 'pwredir_auto_redirect_category' ) );
+	}
+
+	public function test_explicit_none_category_leaves_auto_redirect_uncategorized_without_recreating_default_term(): void {
+		$this->feature->ensure_default_term();
+		$default_term = get_term_by( 'slug', 'auto-redirect', Redirect_Query::TAXONOMY );
+		self::assertInstanceOf( \WP_Term::class, $default_term );
+
+		Feature_Settings::set_value( 'pwredir_feature_auto_redirects_settings', 'pwredir_auto_redirect_category', 0 );
+
+		$first_post = self::factory()->post->create( array( 'post_name' => 'none-cat-first-old', 'post_status' => 'publish' ) );
+		wp_update_post( array( 'ID' => $first_post, 'post_name' => 'none-cat-first-new' ) );
+
+		$redirects = $this->get_auto_redirects();
+		self::assertCount( 1, $redirects );
+		self::assertSame( array(), wp_get_object_terms( $redirects[0]->ID, Redirect_Query::TAXONOMY, array( 'fields' => 'ids' ) ) );
+
+		wp_delete_term( $default_term->term_id, Redirect_Query::TAXONOMY );
+		self::assertFalse( get_term_by( 'slug', 'auto-redirect', Redirect_Query::TAXONOMY ) );
+
+		$second_post = self::factory()->post->create( array( 'post_name' => 'none-cat-second-old', 'post_status' => 'publish' ) );
+		wp_update_post( array( 'ID' => $second_post, 'post_name' => 'none-cat-second-new' ) );
+
+		$redirects = $this->get_auto_redirects();
+		self::assertCount( 2, $redirects );
+		foreach ( $redirects as $redirect ) {
+			self::assertSame( array(), wp_get_object_terms( $redirect->ID, Redirect_Query::TAXONOMY, array( 'fields' => 'ids' ) ) );
+		}
+		self::assertFalse( get_term_by( 'slug', 'auto-redirect', Redirect_Query::TAXONOMY ) );
 	}
 
 	public function test_prunes_matching_wp_old_slug_on_trash_review_and_force_delete(): void {
@@ -150,7 +208,7 @@ final class AutoRedirectIntegrationTest extends Redirect_Test_Case {
 	}
 
 	private function unhook_feature( AutoRedirectFeature $feature ): void {
-		remove_action( 'init', array( $feature, 'ensure_post_type' ) );
+		remove_action( 'admin_init', array( $feature, 'maybe_ensure_default_term' ) );
 		remove_action( 'pre_post_update', array( $feature, 'capture_old_permalink' ), 10 );
 		remove_action( 'post_updated', array( $feature, 'maybe_create_redirect' ), 10 );
 		remove_action( 'wp_trash_post', array( $feature, 'prune_old_slug_for_redirect' ) );

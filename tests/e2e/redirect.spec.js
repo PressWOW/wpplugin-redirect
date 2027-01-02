@@ -271,4 +271,82 @@ test.describe( 'PressWOW Redirect browser flows', () => {
 		await page.locator( 'a.page-title-action[href*="pwredir_delete_all_404"]' ).click();
 		await expect( page.locator( '#the-list .no-items' ) ).toBeVisible();
 	} );
+
+	test( 'runs auto-redirects cleanly without manual-redirects and clears .htaccess on deactivation', async ( { page, admin, requestUtils } ) => {
+		await resetRedirectState( requestUtils, { active_features: [ 'auto-redirects' ] } );
+
+		// Default "Auto Redirect" category is available and pre-selected in Tools > Available Tools > Auto Redirects > Settings.
+		await admin.visitAdminPage( 'tools.php', 'pwredir_settings=auto-redirects#pwredir-feature-auto-redirects' );
+		const categorySelect = page.locator( '#pwredir_auto_redirect_category' );
+		await expect( categorySelect ).toBeVisible();
+		await expect( categorySelect.locator( 'option', { hasText: 'Auto Redirect' } ) ).toHaveCount( 1 );
+		const autoTermValue = await categorySelect.locator( 'option', { hasText: 'Auto Redirect' } ).getAttribute( 'value' );
+		expect( Number( autoTermValue ) ).toBeGreaterThan( 0 );
+		await expect( categorySelect ).toHaveValue( autoTermValue );
+
+		// Renaming a published page creates an auto-redirect that serves via Apache.
+		const autoPage = await requestUtils.createRecord( 'pages', {
+			title: 'PressWOW Auto Only Source',
+			slug: 'pwredir-e2e-auto-only-old',
+			status: 'publish',
+		} );
+		await requestUtils.rest( {
+			method: 'POST',
+			path: `/wp/v2/pages/${ autoPage.id }`,
+			data: { slug: 'pwredir-e2e-auto-only-new' },
+		} );
+		await expectRedirect( page, '/pwredir-e2e-auto-only-old/', 301, /\/pwredir-e2e-auto-only-new\/$/ );
+
+		// Tools > Redirects renders custom columns and the Redirect Details meta box without manual-redirects active.
+		await admin.visitAdminPage( 'edit.php', 'post_type=pwredir_redirect' );
+		await expect( page.locator( 'thead th#pwredir_source' ) ).toBeVisible();
+		await expect( page.locator( 'thead th#pwredir_target' ) ).toBeVisible();
+		await expect( page.locator( 'thead th#pwredir_code' ) ).toBeVisible();
+
+		const redirectRow = page.locator( '#the-list tr', { hasText: '/pwredir-e2e-auto-only-old/' } );
+		await expect( redirectRow ).toBeVisible();
+		await redirectRow.locator( 'a.row-title' ).click();
+
+		// Editing target to include a #fragment exercises PHP fallback matching with auto-redirects alone.
+		await expect( page.locator( '#pwredir-source-path' ) ).toHaveValue( '/pwredir-e2e-auto-only-old/' );
+		await page.locator( '#pwredir-target-url' ).fill( '/pwredir-e2e-auto-only-new/#details' );
+		await page.locator( '#publish' ).click();
+		await expect( page.locator( '#message.updated' ) ).toBeVisible();
+		await expectRedirect( page, '/pwredir-e2e-auto-only-old/?from=auto', 301, /\/pwredir-e2e-auto-only-new\/\?from=auto#details$/ );
+
+		// Removing the fragment restores an Apache rule, and trashing immediately clears it from .htaccess.
+		await page.locator( '#pwredir-target-url' ).fill( '/pwredir-e2e-auto-only-new/' );
+		await page.locator( '#publish' ).click();
+		await expect( page.locator( '#message.updated' ) ).toBeVisible();
+		await expectRedirect( page, '/pwredir-e2e-auto-only-old/', 301, /\/pwredir-e2e-auto-only-new\/$/ );
+
+		await admin.visitAdminPage( 'edit.php', 'post_type=pwredir_redirect' );
+		const trashedRow = page.locator( '#the-list tr', { hasText: '/pwredir-e2e-auto-only-old/' } );
+		await trashedRow.hover();
+		await trashedRow.locator( '.trash a' ).click();
+		expect( ( await page.request.get( '/pwredir-e2e-auto-only-old/', { maxRedirects: 0 } ) ).status() ).toBe( 404 );
+
+		// Restoring the redirect re-syncs .htaccess, and deactivating auto-redirects clears .htaccess immediately.
+		await admin.visitAdminPage( 'edit.php', 'post_type=pwredir_redirect&post_status=trash' );
+		const restoreRow = page.locator( '#the-list tr', { hasText: '/pwredir-e2e-auto-only-old/' } );
+		await restoreRow.hover();
+		await restoreRow.locator( '.untrash a' ).click();
+		await admin.visitAdminPage( 'edit.php', 'post_type=pwredir_redirect' );
+		const restoredRow = page.locator( '#the-list tr', { hasText: '/pwredir-e2e-auto-only-old/' } );
+		await restoredRow.locator( 'a.row-title' ).click();
+		await page.locator( '#publish' ).click();
+		await expect( page.locator( '#message.updated' ) ).toBeVisible();
+		await expectRedirect( page, '/pwredir-e2e-auto-only-old/', 301, /\/pwredir-e2e-auto-only-new\/$/ );
+
+		await admin.visitAdminPage( 'tools.php' );
+		const autoRow = page.locator( '#pwredir-feature-auto-redirects' );
+		await autoRow.locator( '.deactivate a' ).click();
+		await expect( autoRow.locator( '.activate a' ) ).toBeVisible();
+		expect( ( await page.request.get( '/pwredir-e2e-auto-only-old/', { maxRedirects: 0 } ) ).status() ).toBe( 404 );
+
+		// Re-activating auto-redirects re-syncs the existing published redirect into .htaccess.
+		await autoRow.locator( '.activate a' ).click();
+		await expect( autoRow.locator( '.deactivate a' ) ).toBeVisible();
+		await expectRedirect( page, '/pwredir-e2e-auto-only-old/', 301, /\/pwredir-e2e-auto-only-new\/$/ );
+	} );
 } );

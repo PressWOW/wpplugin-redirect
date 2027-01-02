@@ -69,8 +69,28 @@ final class ManualRedirectToolbarIntegrationTest extends Redirect_Test_Case {
 		self::assertNull( $this->render_toolbar_node() );
 
 		$GLOBALS['current_screen'] = null;
-		$_SERVER['REQUEST_URI']    = '';
-		self::assertNull( $this->render_toolbar_node() );
+		foreach (
+			array(
+				'',
+				'/',
+				'/?p=999999',
+				'///?foo=bar',
+				'/wp-admin-guide/?ref=1',
+				'/WP-ADMIN/missing?x=1',
+				'/wp-includes/missing.js',
+				'/wp-login.php?action=lost',
+				'/wp%2Dlogin.php',
+			) as $unredirectable_uri
+		) {
+			$_SERVER['REQUEST_URI'] = $unredirectable_uri;
+			self::assertNull( $this->render_toolbar_node(), $unredirectable_uri );
+		}
+
+		$_SERVER['REQUEST_URI'] = '/safe/wp-admin/?ref=1';
+		$node                   = $this->render_toolbar_node();
+		self::assertIsObject( $node );
+		parse_str( (string) wp_parse_url( $node->href, PHP_URL_QUERY ), $query );
+		self::assertSame( '/safe/wp-admin/', $query['source_path'] ?? null );
 	}
 
 	private function render_toolbar_node(): ?object {

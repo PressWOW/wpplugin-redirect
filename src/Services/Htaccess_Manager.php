@@ -65,6 +65,10 @@ class Htaccess_Manager {
 		return self::write_rules( $this->generate_rules(), $this->htaccess_path );
 	}
 
+	public function clear(): bool {
+		return self::write_rules( array(), $this->htaccess_path );
+	}
+
 	public static function clear_rules( ?string $htaccess_path = null ): void {
 		self::write_rules( array(), $htaccess_path );
 	}

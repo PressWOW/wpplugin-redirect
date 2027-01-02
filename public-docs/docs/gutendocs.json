@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "siteTitle": "PressWOW Redirect Docs",
+  "siteTagline": "Documentation for PressWOW Redirect",
+  "siteUrl": "https://plugins.presswow.com/docs/redirect/",
+  "theme": "presswow-docs",
+  "postTypes": {
+    "pages": {
+      "titlePattern": "%title% (| %parent%) | %site-title%"
+    }
+  },
+  "defaults": {
+    "feed": true
+  }
+}

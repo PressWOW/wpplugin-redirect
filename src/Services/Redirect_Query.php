@@ -135,6 +135,32 @@ class Redirect_Query {
 		return ( new Redirect_Pattern() )->is_protected_path( $source_path );
 	}
 
+	/**
+	 * Build a prefilled "Create Redirect" admin URL for a logged or current 404 request URI.
+	 *
+	 * Returns null when the URI has no redirectable path (empty, root `/`, or protected WordPress core prefix).
+	 */
+	public static function create_redirect_url( string $request_uri ): ?string {
+		$path = wp_parse_url( $request_uri, PHP_URL_PATH );
+		if ( ! is_string( $path ) ) {
+			return null;
+		}
+
+		$pattern    = new Redirect_Pattern();
+		$normalized = $pattern->normalize( $path );
+		if ( '' === $normalized || '' === trim( $normalized, '/' ) || $pattern->is_protected_path( $path ) ) {
+			return null;
+		}
+
+		return add_query_arg(
+			array(
+				'post_type'   => self::POST_TYPE,
+				'source_path' => self::normalize_path( $path ),
+			),
+			admin_url( 'post-new.php' )
+		);
+	}
+
 	public function register_review_status(): void {
 		register_post_status(
 			self::STATUS_REVIEW,

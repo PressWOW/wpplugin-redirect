@@ -14,6 +14,7 @@ use PressWOW\Redirect\Services\Conflict_Monitor;
 use PressWOW\Redirect\Services\Log_404_Table;
 use PressWOW\Redirect\Services\Redirect_Pattern;
 use PressWOW\Redirect\Services\Redirect_Query;
+use PressWOW\Redirect\Services\Redirect_Runtime;
 use WP_Error;
 
 /**
@@ -165,8 +166,8 @@ final class Abilities_Registrar {
 	 * @return array<string, mixed>|WP_Error
 	 */
 	public function execute_test_url( mixed $input = null ): array|WP_Error {
-		if ( ! $this->feature_manager->is_active( 'manual-redirects' ) ) {
-			return $this->inactive_feature_error( __( 'The Manual Redirects feature is not active.', 'presswow-redirect' ) );
+		if ( ! $this->has_redirect_features() ) {
+			return $this->inactive_feature_error( __( 'Neither Manual Redirects nor Auto Redirects is active.', 'presswow-redirect' ) );
 		}
 
 		$path = Redirect_Query::normalize_path( is_array( $input ) && is_string( $input['path'] ?? null ) ? $input['path'] : '' );
@@ -217,7 +218,7 @@ final class Abilities_Registrar {
 	}
 
 	private function has_redirect_features(): bool {
-		return $this->feature_manager->is_active( 'manual-redirects' ) || $this->feature_manager->is_active( 'auto-redirects' );
+		return Redirect_Runtime::is_enabled( $this->feature_manager );
 	}
 
 	private function inactive_feature_error( string $message ): WP_Error {
@@ -322,9 +323,9 @@ final class Abilities_Registrar {
 				'execute_callback' => array( $this, 'execute_list_redirects' ),
 			),
 			'presswow-redirect/test-url'       => array(
-				'enabled'          => $this->feature_manager->is_active( 'manual-redirects' ),
+				'enabled'          => $this->has_redirect_features(),
 				'label'            => __( 'Test Redirect Path', 'presswow-redirect' ),
-				'description'      => __( 'Evaluate which published manual redirect rule would match a given URL path.', 'presswow-redirect' ),
+				'description'      => __( 'Evaluate which published redirect rule would match a given URL path.', 'presswow-redirect' ),
 				'input_schema'     => array(
 					'type'                 => 'object',
 					'additionalProperties' => false,

@@ -19,6 +19,7 @@ use PressWOW\Redirect\Services\Conflict_Monitor;
 use PressWOW\Redirect\Services\Htaccess_Manager;
 use PressWOW\Redirect\Services\Redirect_Pattern;
 use PressWOW\Redirect\Services\Redirect_Query;
+use PressWOW\Redirect\Services\Redirect_Runtime;
 
 /**
  * Plugin singleton class.
@@ -49,6 +50,7 @@ final class Plugin {
 		$redirect_pattern = new Redirect_Pattern();
 		$redirect_query   = new Redirect_Query( $redirect_pattern );
 		$htaccess_manager = new Htaccess_Manager( $redirect_query, $redirect_pattern );
+		$redirect_runtime = new Redirect_Runtime( $redirect_query, $htaccess_manager, $redirect_pattern, $feature_manager );
 		$conflict_monitor = new Conflict_Monitor( $redirect_query, $htaccess_manager, $redirect_pattern, $feature_manager );
 		$feature_loader   = new Feature_Loader( $feature_manager );
 		$abilities        = new Abilities_Registrar( $feature_manager, $redirect_query, $redirect_pattern, $conflict_monitor );
@@ -58,6 +60,7 @@ final class Plugin {
 			'redirect_pattern' => $redirect_pattern,
 			'redirect_query'   => $redirect_query,
 			'htaccess_manager' => $htaccess_manager,
+			'redirect_runtime' => $redirect_runtime,
 			'conflict_monitor' => $conflict_monitor,
 			'feature_loader'   => $feature_loader,
 			'abilities'        => $abilities,
@@ -65,12 +68,14 @@ final class Plugin {
 
 		Redirect_Query::register_cache_invalidation_hooks();
 		add_action( 'init', array( $redirect_query, 'register_review_status' ) );
+		$redirect_runtime->register_hooks();
 		$conflict_monitor->register_hooks();
 		$feature_loader->register_hooks();
 		$abilities->register_hooks();
 
-		add_action( 'update_option_pwredir_active_features', array( $this, 'maybe_flush_rewrites_on_random_redirect_toggle' ), 10, 2 );
-		add_action( 'add_option_pwredir_active_features', array( $this, 'maybe_flush_rewrites_on_random_redirect_add' ), 10, 2 );
+		add_action( 'update_option_pwredir_active_features', array( $this, 'handle_active_features_change' ), 10, 2 );
+		add_action( 'add_option_pwredir_active_features', array( $this, 'handle_active_features_add' ), 10, 2 );
+		add_action( 'pwredir_feature_deactivated', array( $this, 'handle_feature_deactivated' ) );
 		add_action( 'rest_api_init', array( $this, 'register_rest_hooks' ), 5 );
 
 		if ( is_admin() ) {
@@ -80,15 +85,15 @@ final class Plugin {
 		}
 	}
 
-	public function maybe_flush_rewrites_on_random_redirect_add( mixed $option, mixed $value ): void {
+	public function handle_active_features_add( mixed $option, mixed $value ): void {
 		unset( $option );
-		$this->maybe_flush_rewrites_on_random_redirect_toggle( array(), $value );
+		$this->handle_active_features_change( array(), $value );
 	}
 
 	/**
 	 * Keep `/random/` rewrite rules and `.htaccess` synced when active features change.
 	 */
-	public function maybe_flush_rewrites_on_random_redirect_toggle( mixed $old_value, mixed $new_value ): void {
+	public function handle_active_features_change( mixed $old_value, mixed $new_value ): void {
 		$old = is_array( $old_value ) ? $old_value : array();
 		$new = is_array( $new_value ) ? $new_value : array();
 
@@ -109,12 +114,15 @@ final class Plugin {
 			}
 		}
 
-		// Sync `.htaccess` when `manual-redirects` is enabled to catch any address changes made while off.
-		if ( ! in_array( 'manual-redirects', $old, true ) && in_array( 'manual-redirects', $new, true ) ) {
-			$htaccess = $this->services['htaccess_manager'] ?? null;
-			if ( $htaccess instanceof Htaccess_Manager ) {
-				$htaccess->sync();
-			}
+		$runtime = $this->services['redirect_runtime'] ?? null;
+		if ( $runtime instanceof Redirect_Runtime ) {
+			$runtime->sync_htaccess_on_feature_toggle( $old, $new );
+		}
+	}
+
+	public function handle_feature_deactivated( mixed $slug ): void {
+		if ( '404-log' === $slug ) {
+			wp_clear_scheduled_hook( 'pwredir_404_cleanup' );
 		}
 	}
 

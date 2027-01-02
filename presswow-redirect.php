@@ -38,8 +38,19 @@ require_once PWREDIR_PATH . 'src/Generated/Plugin_Kernel.php';
 function pwredir_activate(): void {
 	$active_features = get_option( 'pwredir_active_features', array() );
 
-	if ( is_array( $active_features ) && in_array( \PressWOW\Redirect\Features\DisableRandomRedirect\Feature::SLUG, $active_features, true ) ) {
-		\PressWOW\Redirect\Features\DisableRandomRedirect\Feature::apply_filter();
+	if ( is_array( $active_features ) ) {
+		if ( in_array( \PressWOW\Redirect\Features\DisableRandomRedirect\Feature::SLUG, $active_features, true ) ) {
+			\PressWOW\Redirect\Features\DisableRandomRedirect\Feature::apply_filter();
+		}
+
+		if ( \PressWOW\Redirect\Services\Redirect_Runtime::has_redirect_slug( $active_features ) ) {
+			$htaccess = \PressWOW\Redirect\Plugin::instance()->get_service( 'htaccess_manager' );
+			if ( $htaccess instanceof \PressWOW\Redirect\Services\Htaccess_Manager ) {
+				$htaccess->sync();
+			} else {
+				( new \PressWOW\Redirect\Services\Htaccess_Manager( new \PressWOW\Redirect\Services\Redirect_Query() ) )->sync();
+			}
+		}
 	}
 
 	flush_rewrite_rules();

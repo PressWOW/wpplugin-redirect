@@ -32,7 +32,7 @@ class Conflict_Monitor {
 
 	public function register_hooks(): void {
 		$feature_manager = $this->feature_manager ?? new Feature_Manager();
-		if ( ! $feature_manager->is_active( 'manual-redirects' ) && ! $feature_manager->is_active( 'auto-redirects' ) ) {
+		if ( ! Redirect_Runtime::is_enabled( $feature_manager ) ) {
 			return;
 		}
 

@@ -48,10 +48,19 @@ final class AbilitiesIntegrationTest extends Redirect_Test_Case {
 		self::assertFalse( wp_has_ability( 'presswow-redirect/test-url' ) );
 		self::assertFalse( wp_has_ability( 'presswow-redirect/list-404-logs' ) );
 
-		// Auto-redirects alone enables list-redirects but not test-url.
+		// Auto-redirects alone enables both list-redirects and test-url.
 		$this->register_abilities_for_features( array( 'auto-redirects' ) );
 		self::assertTrue( wp_has_ability( 'presswow-redirect/list-redirects' ) );
-		self::assertFalse( wp_has_ability( 'presswow-redirect/test-url' ) );
+		self::assertTrue( wp_has_ability( 'presswow-redirect/test-url' ) );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		$auto_only_query = new Redirect_Query();
+		$auto_only_id    = $auto_only_query->create_redirect( '/auto-only-source', '/auto-only-target/', 301, true );
+		self::assertIsInt( $auto_only_id );
+		$auto_only_test = wp_get_ability( 'presswow-redirect/test-url' )->execute( array( 'path' => '/auto-only-source' ) );
+		self::assertTrue( $auto_only_test['matched'] ?? false );
+		self::assertSame( home_url( '/auto-only-target/' ), $auto_only_test['redirect']['target'] ?? null );
+		wp_delete_post( $auto_only_id, true );
+		wp_set_current_user( 0 );
 
 		// Activate all required features and seed fixtures.
 		$this->register_abilities_for_features( array( 'manual-redirects', 'auto-redirects', '404-log' ) );
